@@ -7632,6 +7632,26 @@ function downloadInboundReport(){
   toast('Inbound report downloaded','s');
 }
 
+function downloadGRNRegister(){
+  // Every GRN raised to date, one row per SKU line. Read-only export for the
+  // CaratLane team. Voided GRNs are kept and flagged; the RECON backfill is
+  // labelled as a reconciliation entry, not a physical receipt.
+  const grns=history.filter(h=>h.type==='grn').slice().sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+  const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  let csv='\ufeffGRN Number,Date/Time,ASN,Carrier,Vehicle,Cartons,Type,SKU,Item,Variant,Qty Received,QC Result,Bin,Voided\n';
+  let lines=0;
+  grns.forEach(g=>{
+    const type=String(g.id).startsWith('RECON')?'Reconciliation backfill (not a physical receipt)':'Physical GRN';
+    (g.items||[]).forEach(it=>{
+      csv+=[g.id,g.ts,g.asn||'N/A',g.carrier||'N/A',g.vehicle||'N/A',g.cartons||'',type,it.sku,it.name||'',it.variant||'',it.qty||0,it.qc||'',it.bin||'',g.voided?'Yes':'No'].map(q).join(',')+'\n';
+      lines++;
+    });
+  });
+  downloadCSV(`GRN_Register_${new Date().toISOString().split('T')[0]}.csv`,csv);
+  if(typeof logAudit==='function') logAudit('EXPORT','grn_register','',null,{grns:grns.length,lines});
+  toast(`GRN register downloaded: ${grns.length} GRNs, ${lines} lines`,'s');
+}
+
 function downloadOutboundReport(){
   const dispatches=history.filter(h=>h.type==='dispatched');
   let csv='Dispatch ID,Order ID,AWB,Date,Customer,Pincode,Courier Partner,Shipping Method,SKU Count,Total Units\n';

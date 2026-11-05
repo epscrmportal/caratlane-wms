@@ -1714,6 +1714,10 @@ td{font-variant-numeric:tabular-nums}
     <select id="rpt-month-select" style="padding:7px 10px;border:0.5px solid var(--b);border-radius:6px;background:var(--s);color:var(--t);font-size:12px;font-weight:600;flex:1;min-width:200px"></select>
     <button onclick="downloadMonthlyMasterCSV()" style="padding:8px 14px;background:var(--gold);color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;font-size:11px;display:flex;align-items:center;gap:5px"><i class="ti ti-download"></i>Download Master Report (.xlsx)</button>
   </div>
+  <div style="background:var(--s2);border-radius:10px;padding:12px 16px;margin-bottom:14px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;border:1px solid var(--st)">
+    <div style="font-weight:700;font-size:12px;color:var(--st)"><i class="ti ti-truck-delivery"></i> GRN REGISTER (ALL GRNs TO DATE):</div>
+    <button onclick="downloadGRNRegister()" style="padding:8px 14px;background:var(--st);color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;font-size:11px;display:flex;align-items:center;gap:5px"><i class="ti ti-download"></i>Download GRN Register (CSV)</button>
+  </div>
   <div class="info-box" style="margin-bottom:14px"><i class="ti ti-info-circle"></i>One Excel workbook for the selected month, split into separate sheets so it's easy to read: Dashboard (headline KPIs + month-over-month), MoM Comparison, Orders, Inbound GRN (with PASS/HOLD/REJECT), Open ASN (what's still outstanding), Outbound Dispatch, Courier Breakdown, Financial Summary, and Inventory Snapshot.</div>
 
   <!-- WEEKLY KPI SUMMARY CARDS -->
@@ -10164,6 +10168,26 @@ function downloadInboundReport(){
   });
   downloadCSV(`InboundReport_${new Date().toISOString().split('T')[0]}.csv`,csv);
   toast('Inbound report downloaded','s');
+}
+
+function downloadGRNRegister(){
+  // Every GRN raised to date, one row per SKU line. Read-only export for the
+  // CaratLane team. Voided GRNs are kept and flagged; the RECON backfill is
+  // labelled as a reconciliation entry, not a physical receipt.
+  const grns=history.filter(h=>h.type==='grn').slice().sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+  const q=v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"';
+  let csv='\ufeffGRN Number,Date/Time,ASN,Carrier,Vehicle,Cartons,Type,SKU,Item,Variant,Qty Received,QC Result,Bin,Voided\n';
+  let lines=0;
+  grns.forEach(g=>{
+    const type=String(g.id).startsWith('RECON')?'Reconciliation backfill (not a physical receipt)':'Physical GRN';
+    (g.items||[]).forEach(it=>{
+      csv+=[g.id,g.ts,g.asn||'N/A',g.carrier||'N/A',g.vehicle||'N/A',g.cartons||'',type,it.sku,it.name||'',it.variant||'',it.qty||0,it.qc||'',it.bin||'',g.voided?'Yes':'No'].map(q).join(',')+'\n';
+      lines++;
+    });
+  });
+  downloadCSV(`GRN_Register_${new Date().toISOString().split('T')[0]}.csv`,csv);
+  if(typeof logAudit==='function') logAudit('EXPORT','grn_register','',null,{grns:grns.length,lines});
+  toast(`GRN register downloaded: ${grns.length} GRNs, ${lines} lines`,'s');
 }
 
 function downloadOutboundReport(){
