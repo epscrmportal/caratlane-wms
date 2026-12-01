@@ -6727,7 +6727,7 @@ function renderPkChecklist(){
     const pq=pkItemsList.filter(p=>p.sku===exp.sku).reduce((a,p)=>a+p.qty,0);
     const ex=exc[exp.sku];
     const done=pq>=exp.qty;
-    const locs=getPickLocations(exp.sku);
+    const locs=getPickLocations(exp.sku,pkItemsList);
     const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):'No stock on shelf';
     const action=ex?`<span class="pill p-out" title="${esc(ex.note||'')}">Sending without ${ex.qty} — out of stock</span> <button class="btn-sm" onclick="undoPickOutOfStock('desktop','${exp.sku}')">Undo</button>`
       :(!done?`<button class="btn-sm btn-danger" onclick="markPickOutOfStock('desktop','${exp.sku}')" title="Stock not on the shelf — send the order without it (adds a note to the order)"><i class="ti ti-alert-triangle"></i>Out of stock</button>`:'');
@@ -9465,7 +9465,7 @@ function renderMpPickChecklist(){
   const exc=getPickExceptions(mobilePickSession.order.id);
   const rows=mobilePickSession.order.items.map(exp=>{
     const pq=mobilePickSession.items.filter(p=>p.sku===exp.sku).reduce((a,p)=>a+p.qty,0);
-    const locs=getPickLocations(exp.sku);
+    const locs=getPickLocations(exp.sku,mobilePickSession.items);
     const ex=exc[exp.sku]||null;
     return {exp,pq,ex,done:pq>=exp.qty,cleared:pq+(ex?ex.qty:0)>=exp.qty,locs,locText:locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):'No stock on shelf'};
   });
@@ -11202,8 +11202,15 @@ function liveLoc(sku){
 // Picker-facing location: show only the shelf holding the LEAST qty of this
 // SKU, so that shelf is cleared first and frees space for other products.
 // Scan validation still accepts any of the SKU's shelves (getSkuLocations).
-function getPickLocations(sku){
-  return getSkuLocations(sku).slice().sort((a,b)=>(a.qty||0)-(b.qty||0));
+function getPickLocations(sku,items){
+  // Remaining on each shelf = shelf qty minus what this pick already took from it.
+  // Shelves already used up are skipped, so the picker moves on to the next shelf.
+  const takenFrom=(bin)=>(items||[]).filter(p=>p.sku===sku && p.bin===bin).reduce((a,p)=>a+p.qty,0);
+  const left=getSkuLocations(sku)
+    .map(l=>({...l,avail:(l.qty||0)-takenFrom(`${l.rack}-${l.shelf}`)}))
+    .filter(l=>l.avail>0)
+    .sort((a,b)=>a.avail-b.avail);
+  return left.length?left:getSkuLocations(sku);
 }
 function getSkuLocations(sku){
   const i2=inv[sku];
