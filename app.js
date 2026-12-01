@@ -4205,7 +4205,7 @@ function renderPkChecklist(){
     const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):fmtLoc(exp.bin);
     const action=ex?`<span class="pill p-out" title="${esc(ex.note||'')}">Sending without ${ex.qty} — out of stock</span> <button class="btn-sm" onclick="undoPickOutOfStock('desktop','${exp.sku}')">Undo</button>`
       :(!done?`<button class="btn-sm btn-danger" onclick="markPickOutOfStock('desktop','${exp.sku}')" title="Stock not on the shelf — send the order without it (adds a note to the order)"><i class="ti ti-alert-triangle"></i>Out of stock</button>`:'');
-    return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}</td><td>${action}</td></tr>`;
+    return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}</td><td>${pickUnisexBtn('desktop',exp,pq,done,ex)}${action}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 async function addPkItem(){
@@ -4328,6 +4328,46 @@ function _pickCtx(ctx){
   return activeOrder?{order:activeOrder,items:pkItemsList}:null;
 }
 function _rerenderPick(ctx){ if(ctx==='mobile'){ renderMpPickChecklist(); } else { renderPkChecklist(); advancePkSkuSelect(); } }
+// Unisex twin for a gendered sweater/shoe SKU, only if it is in the catalog
+// and has stock. UNI-GS-M/F-x -> UNI-MC-U-x ; UNI-SH-M/F-x -> UNI-SH-U-x.
+function unisexTwinSku(sku){
+  const gs=/^UNI-GS-(M|F)-(\w+)$/.exec(sku||'');
+  const sh=/^UNI-SH-(M|F)-(\d+)$/.exec(sku||'');
+  const twin=gs?'UNI-MC-U-'+gs[2]:(sh?'UNI-SH-U-'+sh[2]:null);
+  if(!twin) return null;
+  if(!SKUS.some(s=>s.sku===twin)) return null;
+  if(((inv[twin]||{qty:0}).qty)<=0) return null;
+  return twin;
+}
+// Button shown on an untouched, out-of-stock gendered line when a unisex twin has stock.
+function pickUnisexBtn(ctx,exp,pq,done,ex){
+  if(done||ex||pq>0) return '';
+  const t=unisexTwinSku(exp.sku);
+  return t?`<button class="btn-sm" onclick="substitutePickLine('${ctx}','${exp.sku}')"><i class="ti ti-replace"></i>Use unisex ${t}</button> `:'';
+}
+// Swap an order line from a gendered SKU to its unisex twin during picking.
+async function substitutePickLine(ctx,sku){
+  const c=_pickCtx(ctx); if(!c){ toast('No active pick','w'); return; }
+  const exp=c.order.items.find(it=>it.sku===sku); if(!exp) return;
+  const twin=unisexTwinSku(sku);
+  if(!twin){ toast('No unisex stock of this size','w'); return; }
+  const picked=c.items.filter(p=>p.sku===sku).reduce((a,p)=>a+p.qty,0);
+  if(picked>0){ toast(sku+' already partly picked — cannot swap','w'); return; }
+  const s=SKUS.find(x=>x.sku===twin);
+  const dlg=await uxDialog({title:`Replace ${sku} with ${twin}?`,confirmText:`Use ${twin}`,cancelText:'Go back',
+    message:`${sku} is out of stock. Replace this line on order ${c.order.id} with the unisex ${s.sub} — ${s.variant}?`});
+  if(!dlg||!dlg.ok) return;
+  const by=currentProfile?.full_name||'Unknown';
+  const bin=`${liveLoc(twin).rack}-${liveLoc(twin).shelf}`;
+  exp.sku=twin; exp.name=s.sub; exp.variant=s.variant; exp.bin=bin;
+  const o=orders.find(x=>x.id===c.order.id);
+  if(o && o!==c.order){ const oi=o.items.find(it=>it.sku===sku); if(oi) Object.assign(oi,{sku:twin,name:s.sub,variant:s.variant,bin}); }
+  await saveOrderRow(o||c.order);
+  logOrderEvent(c.order.id,'pick_unisex_substituted',by,{from:sku,to:twin});
+  logAudit('PICK_UNISEX_SUBSTITUTE','orders',c.order.id,null,{orderId:c.order.id,from:sku,to:twin,by});
+  toast(`${sku} → ${twin} on order ${c.order.id}`,'s');
+  _rerenderPick(ctx);
+}
 async function markPickOutOfStock(ctx,sku){
   const c=_pickCtx(ctx); if(!c){ toast('No active pick','w'); return; }
   const exp=c.order.items.find(it=>it.sku===sku); if(!exp) return;
@@ -6893,7 +6933,7 @@ function renderMpPickChecklist(){
   });
   el.innerHTML=`<div style="display:grid;gap:6px">${rows.map(r=>{
     const act=r.ex?`<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill p-out">Sending without ${r.ex.qty} — out of stock</span><button class="btn-sm" onclick="undoPickOutOfStock('mobile','${r.exp.sku}')">Undo</button></div>`
-      :(!r.done?`<div style="margin-top:6px"><button class="btn-sm btn-danger" onclick="markPickOutOfStock('mobile','${r.exp.sku}')"><i class="ti ti-alert-triangle"></i>Out of stock — send without</button></div>`:'');
+      :(!r.done?`<div style="margin-top:6px">${pickUnisexBtn('mobile',r.exp,r.pq,r.done,r.ex)}<button class="btn-sm btn-danger" onclick="markPickOutOfStock('mobile','${r.exp.sku}')"><i class="ti ti-alert-triangle"></i>Out of stock — send without</button></div>`:'');
     return `<div style="display:flex;justify-content:space-between;align-items:center;background:var(--s2);padding:10px 12px;border-radius:8px;${r.cleared?'opacity:0.6':''}">
       <div>
         <div style="font-size:12px;font-weight:700">${r.exp.sku} — ${esc(r.exp.name)}</div>
