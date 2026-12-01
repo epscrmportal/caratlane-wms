@@ -6728,7 +6728,7 @@ function renderPkChecklist(){
     const ex=exc[exp.sku];
     const done=pq>=exp.qty;
     const locs=getPickLocations(exp.sku);
-    const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):fmtLoc(exp.bin);
+    const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):'No stock on shelf';
     const action=ex?`<span class="pill p-out" title="${esc(ex.note||'')}">Sending without ${ex.qty} — out of stock</span> <button class="btn-sm" onclick="undoPickOutOfStock('desktop','${exp.sku}')">Undo</button>`
       :(!done?`<button class="btn-sm btn-danger" onclick="markPickOutOfStock('desktop','${exp.sku}')" title="Stock not on the shelf — send the order without it (adds a note to the order)"><i class="ti ti-alert-triangle"></i>Out of stock</button>`:'');
     return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}</td><td>${pickUnisexBtn('desktop',exp,pq,done,ex)}${action}</td></tr>`;
@@ -9467,7 +9467,7 @@ function renderMpPickChecklist(){
     const pq=mobilePickSession.items.filter(p=>p.sku===exp.sku).reduce((a,p)=>a+p.qty,0);
     const locs=getPickLocations(exp.sku);
     const ex=exc[exp.sku]||null;
-    return {exp,pq,ex,done:pq>=exp.qty,cleared:pq+(ex?ex.qty:0)>=exp.qty,locs,locText:locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):fmtLoc(exp.bin)};
+    return {exp,pq,ex,done:pq>=exp.qty,cleared:pq+(ex?ex.qty:0)>=exp.qty,locs,locText:locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):'No stock on shelf'};
   });
   el.innerHTML=`<div style="display:grid;gap:6px">${rows.map(r=>{
     const act=r.ex?`<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill p-out">Sending without ${r.ex.qty} — out of stock</span><button class="btn-sm" onclick="undoPickOutOfStock('mobile','${r.exp.sku}')">Undo</button></div>`
