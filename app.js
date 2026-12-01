@@ -4205,7 +4205,7 @@ function renderPkChecklist(){
     const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):'No stock on shelf';
     const action=ex?`<span class="pill p-out" title="${esc(ex.note||'')}">Sending without ${ex.qty} — out of stock</span> <button class="btn-sm" onclick="undoPickOutOfStock('desktop','${exp.sku}')">Undo</button>`
       :(!done?`<button class="btn-sm btn-danger" onclick="markPickOutOfStock('desktop','${exp.sku}')" title="Stock not on the shelf — send the order without it (adds a note to the order)"><i class="ti ti-alert-triangle"></i>Out of stock</button>`:'');
-    return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}</td><td>${pickUnisexBtn('desktop',exp,pq,done,ex)}${action}</td></tr>`;
+    return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}${pickedShelvesHtml(exp.sku,pkItemsList)}</td><td>${pickUnisexBtn('desktop',exp,pq,done,ex)}${action}</td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 async function addPkItem(){
@@ -4228,6 +4228,15 @@ async function addPkItem(){
     toast(`⚠ Location mismatch — ${sku} is stored at ${locStr}, but you're confirmed at Rack ${confirmedShelf.rack} Shelf ${confirmedShelf.shelf}. Scan one of those shelf labels first.`,'w');
     logAudit('LOCATION_MISMATCH','inventory',sku,null,{scannedAt:confirmedShelf,expected:validLocs});
     return;
+  }
+  {
+    const _left=shelfLeftForPick(sku,confirmedShelf.rack,confirmedShelf.shelf,pkItemsList);
+    if(qty>_left){
+      const where=_nextShelfText(sku,pkItemsList,confirmedShelf.rack,confirmedShelf.shelf);
+      toast(_left<=0?`⚠ Rack ${confirmedShelf.rack} Shelf ${confirmedShelf.shelf} has no ${sku} left — already picked. Go to ${where}.`
+        :`Only ${_left} × ${sku} left on Rack ${confirmedShelf.rack} Shelf ${confirmedShelf.shelf} — pick ${_left} here, the rest from ${where}.`,'w');
+      return;
+    }
   }
   if(cond==='defective'){toast(`${sku} flagged DEFECTIVE — item moved to HOLD zone. Raise defect report. (SOP §2.5)`,'w');return;}
   if(!validateQty(qty)){toast('Invalid quantity','w');return;}
@@ -4286,7 +4295,7 @@ async function pkScanAdd(sku){
 function renderPkItemsList(){
   const el=document.getElementById('pk-items-list');
   if(!el) return;
-  el.innerHTML=pkItemsList.length?`<div class="tw"><table><thead><tr><th>SKU</th><th>Item</th><th>BIN</th><th>Qty</th><th></th></tr></thead><tbody>${pkItemsList.map((item,i)=>`<tr><td class="mono">${item.sku}</td><td style="font-size:11px">${item.name} — ${item.variant}</td><td>${item.bin}</td><td>${item.qty}</td><td><button class="btn-sm btn-danger" onclick="removePkItem(${i})"><i class="ti ti-trash"></i></button></td></tr>`).join('')}</tbody></table></div>`:'';
+  el.innerHTML=pkItemsList.length?`<div class="tw"><table><thead><tr><th>SKU</th><th>Item</th><th>BIN</th><th>Qty</th><th></th></tr></thead><tbody>${pkItemsList.map((item,i)=>`<tr><td class="mono">${item.sku}</td><td style="font-size:11px">${item.name} — ${item.variant}</td><td>${fmtLoc(item.bin)}</td><td>${item.qty}</td><td><button class="btn-sm btn-danger" onclick="removePkItem(${i})"><i class="ti ti-trash"></i></button></td></tr>`).join('')}</tbody></table></div>`:'';
 }
 async function removePkItem(i){
   const item=pkItemsList[i];
@@ -4353,16 +4362,28 @@ async function substitutePickLine(ctx,sku){
   if(!twin){ toast('No unisex stock of this size','w'); return; }
   const picked=c.items.filter(p=>p.sku===sku).reduce((a,p)=>a+p.qty,0);
   if(picked>0){ toast(sku+' already partly picked — cannot swap','w'); return; }
+  if((_pickExc[c.order.id]||{})[twin]){ toast(`${twin} is marked out of stock on this order — undo that first`,'w'); return; }
   const s=SKUS.find(x=>x.sku===twin);
   const dlg=await uxDialog({title:`Replace ${sku} with ${twin}?`,confirmText:`Use ${twin}`,cancelText:'Go back',
     message:`${sku} is out of stock. Replace this line on order ${c.order.id} with the unisex ${s.sub} — ${s.variant}?`});
   if(!dlg||!dlg.ok) return;
   const by=currentProfile?.full_name||'Unknown';
   const bin=`${liveLoc(twin).rack}-${liveLoc(twin).shelf}`;
-  exp.sku=twin; exp.name=s.sub; exp.variant=s.variant; exp.bin=bin;
+  // Swap the line to the unisex SKU. If the order already has a line for
+  // that unisex SKU (e.g. Male 38 and Female 38 both -> UNI-MC-U-38), merge
+  // the qty into it so the order never holds two lines for one SKU.
+  const swapIn=(items)=>{
+    const line=items.find(it=>it.sku===sku); if(!line) return;
+    const same=items.find(it=>it.sku===twin && it!==line);
+    if(same){ same.qty+=line.qty; items.splice(items.indexOf(line),1); }
+    else Object.assign(line,{sku:twin,name:s.sub,variant:s.variant,bin});
+  };
+  swapIn(c.order.items);
   const o=orders.find(x=>x.id===c.order.id);
-  if(o && o!==c.order){ const oi=o.items.find(it=>it.sku===sku); if(oi) Object.assign(oi,{sku:twin,name:s.sub,variant:s.variant,bin}); }
+  if(o && o!==c.order) swapIn(o.items);
   await saveOrderRow(o||c.order);
+  // Refresh the manual-pick SKU dropdown so it lists the new unisex SKU.
+  populateSkuSelFromList(ctx==='mobile'?'mp-manual-sku':'pk-sku', c.order.items);
   logOrderEvent(c.order.id,'pick_unisex_substituted',by,{from:sku,to:twin});
   logAudit('PICK_UNISEX_SUBSTITUTE','orders',c.order.id,null,{orderId:c.order.id,from:sku,to:twin,by});
   toast(`${sku} → ${twin} on order ${c.order.id}`,'s');
@@ -4429,7 +4450,7 @@ async function releaseToPacking(){
   const pri=activeOrder.priority;
   const method=activeOrder.method;
   const picker=activeOrder.assignedPicker||currentProfile?.full_name||'Unassigned';
-  const result=await commitPickSession(pkSessionId);
+  const result=await commitPickSession(pkSessionId,pkItemsList);
   if(!result.success){ toast('Could not release to packing — connection issue, try again','w'); return; }
   const tid=newId('PCK');
   const newTask={id:tid,orderId:oid,priority:pri,method,picker,toteId:pkToteId,items:[...pkItemsList],ts:ts(),status:'awaiting_packing'};
@@ -6826,8 +6847,20 @@ async function releaseStock(sessionId,sku,qty){
     return data;
   }catch(e){ console.error('releaseStock failed:',e.message||e); return {success:false}; }
 }
-async function commitPickSession(sessionId){
+async function commitPickSession(sessionId,items){
+  // Deduct exactly what was picked. The old commit_pick_session only deducted
+  // reservations still on record — a hold older than 20 minutes gets deleted
+  // by the next scan anywhere, so long picks under-deducted stock.
   try{
+    if(Array.isArray(items)){
+      const p_items=items.filter(it=>it&&it.sku&&it.qty>0).map(it=>({sku:it.sku,qty:it.qty}));
+      const {data,error}=await supa.rpc('commit_pick_session_items',{p_session_id:sessionId,p_items});
+      if(!error) return data;
+      // Function not installed yet (SQL not run) → fall back to the old commit.
+      const notFound=error.code==='PGRST202'||/could not find the function|does not exist/i.test(error.message||'');
+      if(!notFound) throw error;
+      console.warn('commit_pick_session_items not installed — using old commit_pick_session');
+    }
     const {data,error}=await supa.rpc('commit_pick_session',{p_session_id:sessionId});
     if(error) throw error;
     return data;
@@ -6901,12 +6934,17 @@ function mobilePickManualAdd(){
   mobilePickAddScan(sku);
 }
 
-async function adjustMobilePickQty(sku,delta){
+async function adjustMobilePickQty(sku,bin,delta){
   if(!mobilePickSession) return;
-  const item=mobilePickSession.items.find(i=>i.sku===sku);
+  // A SKU picked from 2+ shelves has one line per shelf — act on THIS shelf's line only.
+  const item=mobilePickSession.items.find(i=>i.sku===sku && i.bin===bin);
   if(!item) return;
   if(delta>0){
-    const skuObj=SKUS.find(s=>s.sku===sku);
+    const expected=mobilePickSession.order.items.find(it=>it.sku===sku);
+    const totalAlready=mobilePickSession.items.filter(i=>i.sku===sku).reduce((a,i)=>a+i.qty,0);
+    if(!expected || totalAlready>=expected.qty){ toast(`${sku} already fully picked for this order`,'w'); return; }
+    const [rk,sh]=String(bin||'').split('-');
+    if(rk && sh && shelfLeftForPick(sku,rk,sh,mobilePickSession.items)<=0){ toast(`No more ${sku} left on ${fmtLoc(bin)} — scan the next shelf`,'w'); return; }
     const picker=currentProfile?.full_name||'Mobile picker';
     const res=await reserveStock(sku,1,mobilePickSession.sessionId,mobilePickSession.orderId,picker);
     if(!res.success){ toast(`No more ${sku} available to reserve`,'w'); return; }
@@ -6915,7 +6953,7 @@ async function adjustMobilePickQty(sku,delta){
     const res=await releaseStock(mobilePickSession.sessionId,sku,1);
     item.qty-=1;
     if(res.success!==false) item.avail+=1;
-    if(item.qty<=0){ mobilePickSession.items=mobilePickSession.items.filter(i=>i.sku!==sku); }
+    if(item.qty<=0){ mobilePickSession.items=mobilePickSession.items.filter(i=>i!==item); }
   }
   renderMobilePickSession();
   renderMpPickChecklist();
@@ -6938,6 +6976,7 @@ function renderMpPickChecklist(){
       <div>
         <div style="font-size:12px;font-weight:700">${r.exp.sku} — ${esc(r.exp.name)}</div>
         <div style="font-size:12px;font-weight:700;color:var(--gold-d);margin-top:2px"><i class="ti ti-map-pin"></i> ${r.locText}</div>
+        ${pickedShelvesHtml(r.exp.sku,mobilePickSession.items)}
         ${act}
       </div>
       <div style="font-size:14px;font-weight:800;${r.done?'color:var(--st)':''}">${r.pq}/${r.exp.qty}${r.done?' <i class="ti ti-check"></i>':''}</div>
@@ -6968,12 +7007,12 @@ function renderMobilePickSession(){
       <div class="scan-row-icon"><i class="ti ti-check"></i></div>
       <div class="scan-row-body">
         <div class="scan-row-sku">${it.sku}</div>
-        <div class="scan-row-meta">${esc(it.name)} — ${esc(it.variant)} · BIN ${it.bin} · ${it.avail} more available</div>
+        <div class="scan-row-meta">${esc(it.name)} — ${esc(it.variant)} · ${fmtLoc(it.bin)} · ${it.avail} more available</div>
       </div>
       <div class="scan-row-qty">
-        <button class="qb" onclick="adjustMobilePickQty('${it.sku}',-1)">−</button>
+        <button class="qb" onclick="adjustMobilePickQty('${it.sku}','${it.bin}',-1)">−</button>
         <span class="qv">${it.qty}</span>
-        <button class="qb" onclick="adjustMobilePickQty('${it.sku}',1)">+</button>
+        <button class="qb" onclick="adjustMobilePickQty('${it.sku}','${it.bin}',1)">+</button>
       </div>
     </div>`;
   }).join(''):'<div class="empty">Scan an item to begin — it\'s reserved for you the instant it scans</div>';
@@ -7005,7 +7044,7 @@ async function completeMobilePick(){
   }
   if(!rateLimit('mobile-pick',2000)){ toast('Please wait before submitting again','w'); return; }
   { const _dup=history.find(h=>h.type==='pick'&&h.orderId===mobilePickSession.orderId&&!h.voided); if(_dup && !(await uxConfirm(`${mobilePickSession.orderId} already has a completed pick${_dup.picker?' by '+_dup.picker:''} (${_dup.ts}). Completing it again creates a duplicate pick record.`,{title:'Already picked',confirmText:'Pick again',cancelText:'Go back',danger:true}))) return; }
-  const result=await commitPickSession(mobilePickSession.sessionId);
+  const result=await commitPickSession(mobilePickSession.sessionId,mobilePickSession.items);
   if(!result.success){ toast('Could not complete pick — connection issue, try again','w'); return; }
   const tid=newId('PCK');
   const picker=currentProfile?.full_name||'Mobile picker';
@@ -8664,6 +8703,13 @@ function liveLoc(sku){
 // Picker-facing location: show only the shelf holding the LEAST qty of this
 // SKU, so that shelf is cleared first and frees space for other products.
 // Scan validation still accepts any of the SKU's shelves (getSkuLocations).
+// "Picked from: Rack M · Shelf 4 ×1, Rack M · Shelf 5 ×3" — one entry per shelf.
+function pickedShelvesHtml(sku,items){
+  const by={};
+  (items||[]).filter(p=>p.sku===sku&&p.qty>0).forEach(p=>{ by[p.bin]=(by[p.bin]||0)+p.qty; });
+  const parts=Object.entries(by).map(([b,q])=>`${fmtLoc(b)} ×${q}`);
+  return parts.length?`<div style="font-size:10px;color:var(--t2);font-weight:500;margin-top:2px">Picked from: ${parts.join(', ')}</div>`:'';
+}
 function getPickLocations(sku,items){
   // Remaining on each shelf = shelf qty minus what this pick already took from it.
   // Shelves already used up are skipped, so the picker moves on to the next shelf.
@@ -11674,6 +11720,30 @@ function disableBarcodeScanner(){
   clearConfirmedShelf();
 }
 
+// ── Shelf stock left for the pick that is open right now ──
+// Stock is only deducted when a pick is completed, so a shelf still shows
+// its full qty while the units sit in the picker's tote. These helpers
+// subtract what this pick already took from each shelf.
+function _activePickItems(){
+  if(_barcodeTarget==='mobile-pick') return (mobilePickSession&&mobilePickSession.items)||[];
+  if(_barcodeTarget==='picking') return pkItemsList||[];
+  return [];
+}
+function _activePickOrder(){
+  if(_barcodeTarget==='mobile-pick') return mobilePickSession?mobilePickSession.order:null;
+  if(_barcodeTarget==='picking') return activeOrder;
+  return null;
+}
+function shelfLeftForPick(sku,rack,shelf,items){
+  const here=getSkuLocations(sku).find(l=>l.rack===rack&&String(l.shelf)===String(shelf));
+  const bin=`${rack}-${shelf}`;
+  const taken=(items||[]).filter(p=>p.sku===sku&&p.bin===bin).reduce((a,p)=>a+p.qty,0);
+  return (here?here.qty:0)-taken;
+}
+function _nextShelfText(sku,items,rack,shelf){
+  const l=getPickLocations(sku,items).find(x=>!(x.rack===rack&&String(x.shelf)===String(shelf)) && (x.avail==null?x.qty>0:x.avail>0));
+  return l?`Rack ${l.rack} Shelf ${l.shelf}`:'another shelf (none found with stock)';
+}
 let confirmedShelf=null; // {rack, shelf} once a shelf-location label has been scanned
 function parseShelfLocationCode(barcode){
   const m=/^LOC-([A-Za-z])-(\d+)$/i.exec((barcode||'').trim());
@@ -11709,13 +11779,26 @@ function handleShelfLocationScan(loc){
     toast('Scan the tote bag barcode first, then the shelf label','w');
     return;
   }
+  const _pItems=_activePickItems();
+  const _pOrder=_activePickOrder();
+  const itemsHere=SKUS.filter(s=>getSkuLocations(s.sku).some(l=>l.rack===loc.rack&&String(l.shelf)===String(loc.shelf)))
+    .map(s=>({...s,qty:Math.max(0,shelfLeftForPick(s.sku,loc.rack,loc.shelf,_pItems))}));
+  // During a pick: if every still-needed order SKU on this shelf has
+  // already been taken from it, the shelf is empty for this order — warn
+  // and send the picker to the next shelf instead of confirming it.
+  if(_pOrder){
+    const pending=_pOrder.items.filter(it=>_pItems.filter(p=>p.sku===it.sku).reduce((a,p)=>a+p.qty,0)<it.qty);
+    const orderHere=pending.filter(it=>itemsHere.some(s=>s.sku===it.sku));
+    if(orderHere.length && orderHere.every(it=>itemsHere.find(s=>s.sku===it.sku).qty<=0)){
+      if(_barcodeTarget==='mobile-pick'){ mobileScanFeedback(false); }
+      clearConfirmedShelf();
+      const it=orderHere[0];
+      toast(`⚠ Rack ${loc.rack} Shelf ${loc.shelf} is empty for ${it.sku} — what was here is already in your tote. Go to ${_nextShelfText(it.sku,_pItems,loc.rack,loc.shelf)}.`,'w');
+      return;
+    }
+  }
   confirmedShelf=loc;
   updateShelfLocationBadge();
-  const itemsHere=SKUS.filter(s=>getSkuLocations(s.sku).some(l=>l.rack===loc.rack&&String(l.shelf)===String(loc.shelf)))
-    .map(s=>{
-      const here=getSkuLocations(s.sku).find(l=>l.rack===loc.rack&&String(l.shelf)===String(loc.shelf));
-      return {...s,qty:here?here.qty:0};
-    });
   const totalQty=itemsHere.reduce((a,s)=>a+s.qty,0);
   if(_barcodeTarget==='mobile-pick'||_barcodeTarget==='mobile-pack'){ mobileScanFeedback(true); }
   if(_barcodeTarget==='picking' && activeOrder){
@@ -11944,6 +12027,15 @@ function processBarcodeInput(barcode){
       toast(`⚠ Location mismatch — ${sku.sku} is stored at ${locStr}, but you're confirmed at Rack ${confirmedShelf.rack} Shelf ${confirmedShelf.shelf}. Scan one of those shelf labels first.`,'w');
       logAudit('LOCATION_MISMATCH','inventory',sku.sku,null,{scannedAt:confirmedShelf,expected:validLocs});
       return;
+    }
+    // Shelf already emptied by this pick → don't accept the scan here.
+    {
+      const _it=_activePickItems();
+      if(shelfLeftForPick(sku.sku,confirmedShelf.rack,confirmedShelf.shelf,_it)<=0){
+        if(_barcodeTarget==='mobile-pick'){ mobileScanFeedback(false); }
+        toast(`⚠ Rack ${confirmedShelf.rack} Shelf ${confirmedShelf.shelf} has no ${sku.sku} left — already picked into your tote. Go to ${_nextShelfText(sku.sku,_it,confirmedShelf.rack,confirmedShelf.shelf)} and scan that shelf label.`,'w');
+        return;
+      }
     }
     // Granular, order-scoped scan record — this is what makes "who scanned
     // which item for which order, at which shelf" visible on the Audit
