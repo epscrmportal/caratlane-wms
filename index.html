@@ -6084,11 +6084,16 @@ let orders=[];
 // was done by hand for order 12145 (Sep 2026). Only swaps on a true
 // zero — a gendered SKU with any stock at all is left alone.
 function resolveOrderItemSku(skuCode){
-  const m=/^UNI-SH-(M|F)-(\d+)$/.exec(skuCode||'');
-  if(!m) return skuCode;
+  // Shoes: UNI-SH-M/F-x -> UNI-SH-U-x. Sweaters: UNI-GS-M/F-x (Grey) and
+  // UNI-GS-M/F-x -> UNI-MC-U-x (Monte Carlo unisex), same size.
+  const sh=/^UNI-SH-(M|F)-(\d+)$/.exec(skuCode||'');
+  const gs=/^UNI-GS-(M|F)-(\w+)$/.exec(skuCode||'');
+  let uniSku=null;
+  if(sh) uniSku='UNI-SH-U-'+sh[2];
+  else if(gs) uniSku='UNI-MC-U-'+gs[2];
+  if(!uniSku) return skuCode;
   const avail=(inv[skuCode]||{qty:0}).qty;
   if(avail>0) return skuCode;
-  const uniSku='UNI-SH-U-'+m[2];
   if(SKUS.some(s=>s.sku===uniSku) && ((inv[uniSku]||{qty:0}).qty>0)) return uniSku;
   return skuCode;
 }
@@ -6722,8 +6727,8 @@ function renderPkChecklist(){
     const pq=pkItemsList.filter(p=>p.sku===exp.sku).reduce((a,p)=>a+p.qty,0);
     const ex=exc[exp.sku];
     const done=pq>=exp.qty;
-    const locs=getSkuLocations(exp.sku);
-    const locText=locs.length?locs.map(l=>fmtLoc(`${l.rack}-${l.shelf}`)).join(' or '):fmtLoc(exp.bin);
+    const locs=getPickLocations(exp.sku);
+    const locText=locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):fmtLoc(exp.bin);
     const action=ex?`<span class="pill p-out" title="${esc(ex.note||'')}">Sending without ${ex.qty} — out of stock</span> <button class="btn-sm" onclick="undoPickOutOfStock('desktop','${exp.sku}')">Undo</button>`
       :(!done?`<button class="btn-sm btn-danger" onclick="markPickOutOfStock('desktop','${exp.sku}')" title="Stock not on the shelf — send the order without it (adds a note to the order)"><i class="ti ti-alert-triangle"></i>Out of stock</button>`:'');
     return `<tr${done?' style="color:var(--st)"':(ex?' style="opacity:0.75"':'')}><td class="mono">${exp.sku}</td><td style="font-size:11px">${esc(exp.name)} — ${esc(exp.variant)}</td><td style="font-weight:700;font-size:11px;color:var(--gold)"><i class="ti ti-map-pin"></i> ${locText}</td><td>${exp.qty}</td><td>${pq}${done?' <i class="ti ti-check"></i>':''}</td><td>${action}</td></tr>`;
@@ -9420,9 +9425,9 @@ function renderMpPickChecklist(){
   const exc=getPickExceptions(mobilePickSession.order.id);
   const rows=mobilePickSession.order.items.map(exp=>{
     const pq=mobilePickSession.items.filter(p=>p.sku===exp.sku).reduce((a,p)=>a+p.qty,0);
-    const locs=getSkuLocations(exp.sku);
+    const locs=getPickLocations(exp.sku);
     const ex=exc[exp.sku]||null;
-    return {exp,pq,ex,done:pq>=exp.qty,cleared:pq+(ex?ex.qty:0)>=exp.qty,locs,locText:locs.length?locs.map(l=>fmtLoc(`${l.rack}-${l.shelf}`)).join(' or '):fmtLoc(exp.bin)};
+    return {exp,pq,ex,done:pq>=exp.qty,cleared:pq+(ex?ex.qty:0)>=exp.qty,locs,locText:locs.length?fmtLoc(`${locs[0].rack}-${locs[0].shelf}`):fmtLoc(exp.bin)};
   });
   el.innerHTML=`<div style="display:grid;gap:6px">${rows.map(r=>{
     const act=r.ex?`<div style="margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="pill p-out">Sending without ${r.ex.qty} — out of stock</span><button class="btn-sm" onclick="undoPickOutOfStock('mobile','${r.exp.sku}')">Undo</button></div>`
@@ -11154,6 +11159,12 @@ function liveLoc(sku){
 // labels). Anything that actually needs to know EVERY place a SKU
 // physically sits — Rack View, picking allocation, shelf-scan
 // verification — must go through getSkuLocations() instead.
+// Picker-facing location: show only the shelf holding the LEAST qty of this
+// SKU, so that shelf is cleared first and frees space for other products.
+// Scan validation still accepts any of the SKU's shelves (getSkuLocations).
+function getPickLocations(sku){
+  return getSkuLocations(sku).slice().sort((a,b)=>(a.qty||0)-(b.qty||0));
+}
 function getSkuLocations(sku){
   const i2=inv[sku];
   if(i2 && Array.isArray(i2.locations) && i2.locations.length){
