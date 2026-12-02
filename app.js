@@ -5662,7 +5662,7 @@ async function handleAwbStickerScan(barcode){
   const did=newId('DSP');
   const updated=Object.assign({},packed,{
     type:'dispatched',dispatchedAt:ts(),awb,recipientName:ord.customerName||'',address:ord.address||'',
-    pincode:ord.pincode||'',phone:ord.phone||'',shippingMethod:scanShippingMethod,courierPartner:courier,
+    pincode:ord.pincode||'',phone:ord.phone||'',shippingMethod:scanShippingMethod,courierPartner:canonCourier(courier),
     dispatchWeight,podPhoto:null,volWeight:recalcVol,chargeableWeight:recalcChargeable
   });
   let histRes=await saveHistRecord(updated);
@@ -6074,7 +6074,7 @@ async function confirmCourierDispatch(){
   // half-applied dispatch.
   const updated=Object.assign({},packed,{
     type:'dispatched',dispatchedAt:ts(),awb,recipientName:name,address:addr,pincode:pin,
-    phone,shippingMethod:shipping,courierPartner:courier,dispatchWeight,podPhoto:dispPodPhotoData||null,
+    phone,shippingMethod:shipping,courierPartner:canonCourier(courier),dispatchWeight,podPhoto:dispPodPhotoData||null,
     volWeight:recalcVol,chargeableWeight:recalcChargeable
   });
   let histRes=await saveHistRecord(updated);
@@ -9393,6 +9393,38 @@ function getMonthBounds(monthStr){
   const end=new Date(y,m,0,23,59,59,999);
   return {start,end};
 }
+// One spelling per courier ("GATI"/"Gati"/"gati" -> "Gati") so reports never
+// split the same courier into several rows. Unknown names are title-cased.
+function canonCourier(name){
+  const raw=String(name||'').trim().replace(/\s+/g,' ');
+  if(!raw) return '';
+  const k=raw.toLowerCase();
+  const known={'gati':'Gati','shree maruti':'Shree Maruti','shreemaruti':'Shree Maruti','eps':'EPS','movin':'Movin',
+    'bluedart':'Blue Dart','blue dart':'Blue Dart','dtdc':'DTDC','delhivery':'Delhivery','porter':'Porter'};
+  if(known[k]) return known[k];
+  return raw.split(' ').map(w=>w.length<=3&&w===w.toUpperCase()?w:w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()).join(' ');
+}
+// Shipments that LEFT the warehouse in the month (by dispatch date, not pack
+// date). Packaging billing still uses getMonthHistory (pack date) on purpose.
+function getMonthDispatches(monthStr){
+  const {start,end}=getMonthBounds(monthStr);
+  const s=start.getTime(),e=end.getTime();
+  return history.filter(h=>{
+    if(h.type!=='dispatched') return false;
+    const t=parseDisplayTs(h.dispatchedAt||h.ts);
+    return t>0&&t>=s&&t<=e;
+  });
+}
+// Stock per SKU at a moment, rebuilt server-side from inventory_change_log
+// (every stock change is logged there, incl. picks done in the database).
+// Returns null if the stock_as_of function isn't installed.
+async function stockAsOf(iso){
+  try{
+    const {data,error}=await supa.rpc('stock_as_of',{p_ts:iso});
+    if(error) throw error;
+    const m={}; (data||[]).forEach(r=>{ m[r.sku]=Number(r.qty)||0; }); return m;
+  }catch(e){ console.warn('stock_as_of unavailable:',e.message||e); return null; }
+}
 function getMonthHistory(monthStr){
   const {start,end}=getMonthBounds(monthStr);
   const s=start.getTime(),e=end.getTime();
@@ -9706,7 +9738,7 @@ function downloadMonthlyMasterCSV(){
     const grnsAll=mHist.filter(h=>h.type==='grn');
     const grns=grnsAll.filter(h=>!h.voided);
     const grnDocCount=grns.filter(g=>!_isReconEntry(g)).length;
-    const monthDisps=mHist.filter(h=>h.type==='dispatched');
+    const monthDisps=getMonthDispatches(monthStr);
     const packDispatch=history.filter(h=>h.type==='packed'||h.type==='dispatched');
     const picks=history.filter(h=>h.type==='pick');
     const genTime=new Date().toLocaleString('en-IN');
@@ -9728,7 +9760,7 @@ function downloadMonthlyMasterCSV(){
     const prevHist=getMonthHistory(prevMonthStr);
     const prevGrns=prevHist.filter(h=>h.type==='grn'&&!h.voided);
     const prevGrnDocCount=prevGrns.filter(g=>!_isReconEntry(g)).length;
-    const prevDisps=prevHist.filter(h=>h.type==='dispatched');
+    const prevDisps=getMonthDispatches(prevMonthStr);
     const prevUnitsIn=prevGrns.reduce((a,g)=>{const items=g.items||[];return a+items.filter(i=>i.qc==='PASS').reduce((b,i)=>b+(i.qty||0),0);},0);
     const prevUnitsOut=prevDisps.reduce((a,d)=>{const items=d.items||[];return a+items.reduce((b,i)=>b+(i.qty||0),0);},0);
     const prevBill=computeMonthlyBill(prevMonthStr);
@@ -9758,7 +9790,7 @@ function downloadMonthlyMasterCSV(){
     // Courier-wise breakdown
     const courierMap={};
     monthDisps.forEach(d=>{
-      const c=d.courierPartner||'Unspecified';
+      const c=canonCourier(d.courierPartner)||'Unspecified';
       if(!courierMap[c]) courierMap[c]={count:0,units:0,actualWt:0,chargeWt:0};
       const items=d.items||[];
       courierMap[c].count++;
@@ -9844,7 +9876,7 @@ function downloadMonthlyMasterCSV(){
       const itemsStr=(o.items||[]).map(it=>`${it.sku} x${it.qty}`).join(' | ');
       const createdAtStr=o.createdAt?new Date(o.createdAt).toLocaleString('en-IN'):'';
       const assignedAtStr=o.assignedAt?new Date(o.assignedAt).toLocaleString('en-IN'):'';
-      return [o.id,o.customerName||'',o.address||'',o.pincode||'',o.phone||'',o.priority||'',itemsStr,createdAtStr,assignedAtStr,o.assignedPicker||'',pick?pick.ts:'',pick?(pick.picker||''):'',pd?(pd.packStartTs||''):'',pd?(pd.packEndTs||pd.ts||''):'',pd?(pd.packer||''):'',pd?(pd.packDuration||''):'',isDispatched?(pd.dispatchedAt||''):'',isDispatched?(pd.awb||''):'',isDispatched?(pd.courierPartner||''):'',isDispatched?(pd.shippingMethod||''):'',o.status||''];
+      return [o.id,o.customerName||'',o.address||'',o.pincode||'',o.phone||'',o.priority||'',itemsStr,createdAtStr,assignedAtStr,o.assignedPicker||'',pick?pick.ts:'',pick?(pick.picker||''):'',pd?(pd.packStartTs||''):'',pd?(pd.packEndTs||pd.ts||''):'',pd?(pd.packer||''):'',pd?(pd.packDuration||''):'',isDispatched?(pd.dispatchedAt||''):'',isDispatched?(pd.awb||''):'',isDispatched?canonCourier(pd.courierPartner):'',isDispatched?(pd.shippingMethod||''):'',o.status||''];
     });
     const wsOrders=XLSX.utils.aoa_to_sheet([ordersHeader,...ordersRows,[],['TOTAL ORDERS',mOrders.length]]);
     wsOrders['!cols']=ordersHeader.map(()=>({wch:16}));
@@ -9879,7 +9911,7 @@ function downloadMonthlyMasterCSV(){
     monthDisps.forEach(d=>{
       const items=d.items||[];
       const dims=d.boxL&&d.boxW&&d.boxH?`${d.boxL}x${d.boxW}x${d.boxH}`:'';
-      const common=[d.id,d.orderId||'',d.dispatchedAt||d.ts||'',d.recipientName||'',d.phone||'',d.pincode||'',d.awb||'',d.courierPartner||'',d.shippingMethod||''];
+      const common=[d.id,d.orderId||'',d.dispatchedAt||d.ts||'',d.recipientName||'',d.phone||'',d.pincode||'',d.awb||'',canonCourier(d.courierPartner),d.shippingMethod||''];
       if(items.length){
         items.forEach(i=>{
           dispRows.push([...common,i.sku,i.name||'',i.variant||'',i.qty||0,dims,d.actualWeight||'',d.volWeight||'',d.chargeableWeight||'',d.packer||'',d.packDuration||'']);
@@ -9943,11 +9975,13 @@ function downloadMonthlyMasterCSV(){
     const monthStartIso=start.toISOString();
     const monthEndIso=end.toISOString();
     const reportMonthStillOngoing=end.getTime()>=Date.now();
-    const openingSnap=await getInventorySnapshotAsOf(monthStartIso);
+    const openingLog=await stockAsOf(monthStartIso);
+    const closingLog=reportMonthStillOngoing?null:await stockAsOf(new Date(end.getTime()+1).toISOString());
+    const openingSnap=openingLog?null:await getInventorySnapshotAsOf(monthStartIso);
     // A month that hasn't finished yet has no "closing" snapshot to look
     // up — its closing state IS the live current inventory (same meaning
     // as "CURRENT INVENTORY (as of generation)" on the Dashboard sheet).
-    const closingSnap=reportMonthStillOngoing?null:await getInventorySnapshotAsOf(monthEndIso);
+    const closingSnap=(reportMonthStillOngoing||closingLog)?null:await getInventorySnapshotAsOf(monthEndIso);
     // Net GRN-PASS-in minus dispatched-out per SKU for history records
     // matching a time predicate — used to reconstruct opening/closing
     // stock when no inventory snapshot exists for that point in time.
@@ -9965,7 +9999,8 @@ function downloadMonthlyMasterCSV(){
     const startMs=start.getTime(), endMs=end.getTime();
     const openingBySku={};
     let openingSource='snapshot';
-    if(openingSnap&&openingSnap.items){ openingSnap.items.forEach(it=>{ openingBySku[it.sku]=it.qty||0; }); }
+    if(openingLog){ openingSource='changelog'; Object.assign(openingBySku,openingLog); }
+    else if(openingSnap&&openingSnap.items){ openingSnap.items.forEach(it=>{ openingBySku[it.sku]=it.qty||0; }); }
     else {
       // No snapshot before the month started — previously this defaulted
       // every SKU to 0, so all earlier receipts (e.g. August's VM GRN)
@@ -9977,7 +10012,9 @@ function downloadMonthlyMasterCSV(){
     }
     const closingBySku={};
     let closingSource='snapshot';
-    if(closingSnap&&closingSnap.items){
+    if(closingLog){
+      closingSource='changelog'; Object.assign(closingBySku,closingLog);
+    } else if(closingSnap&&closingSnap.items){
       closingSnap.items.forEach(it=>{ closingBySku[it.sku]=it.qty||0; });
     } else if(reportMonthStillOngoing){
       closingSource='live';
@@ -10002,9 +10039,17 @@ function downloadMonthlyMasterCSV(){
     // totalUnitsOut figures above, just broken down by SKU instead of
     // summed across all SKUs.
     const inwardBySku={};
-    grns.forEach(g=>{ (g.items||[]).forEach(it=>{ if(it.qc==='PASS'){ inwardBySku[it.sku]=(inwardBySku[it.sku]||0)+(it.qty||0); } }); });
+    grns.filter(g=>!_isReconEntry(g)).forEach(g=>{ (g.items||[]).forEach(it=>{ if(it.qc==='PASS'){ inwardBySku[it.sku]=(inwardBySku[it.sku]||0)+(it.qty||0); } }); });
     const outwardBySku={};
-    monthDisps.forEach(d=>{ (d.items||[]).forEach(it=>{ outwardBySku[it.sku]=(outwardBySku[it.sku]||0)+(it.qty||0); }); });
+    // Stock leaves the shelf when a pick is released to packing (that is when
+    // inventory is deducted), so with change-log opening/closing the Out
+    // column counts picks in the month. Without the change log, fall back
+    // to dispatches as before.
+    if(openingSource==='changelog'){
+      mHist.filter(h=>h.type==='pick').forEach(p=>{ (p.items||[]).forEach(it=>{ outwardBySku[it.sku]=(outwardBySku[it.sku]||0)+(Number(it.qty)||0); }); });
+    } else {
+      monthDisps.forEach(d=>{ (d.items||[]).forEach(it=>{ outwardBySku[it.sku]=(outwardBySku[it.sku]||0)+(it.qty||0); }); });
+    }
     const movHeader=['SKU','Item Name','Variant','Opening Stock','Received (In)','Dispatched (Out)','Other Movement*','Closing Stock','Status'];
     const movRows=SKUS.map(s=>{
       const opening=openingBySku[s.sku]||0;
@@ -10027,7 +10072,8 @@ function downloadMonthlyMasterCSV(){
     const movNote=`* "Other Movement" captures anything that changed stock this month besides GRN receipts and dispatches — returns restocked, manual qty corrections, cycle-count adjustments, void-GRN reversals, etc.`
       +(openingSource==='history'?` Opening Stock was rebuilt from all GRN receipts minus dispatches recorded before ${monthLabel} (no inventory snapshot existed at the month start).`:'')
       +(closingSource==='rebuilt'?` Closing Stock = Opening + Received − Dispatched (no month-end inventory snapshot was found), so it carries straight into next month's Opening; stock corrections are shown in the month they were made.`:'')
-      +(closingSource==='live'?` Closing Stock is current live stock (month still in progress).`:'');
+      +(closingSource==='live'?` Closing Stock is current live stock (month still in progress).`:'')
+      +(openingSource==='changelog'?` Opening${closingSource==='changelog'?' and Closing':''} Stock come from the WMS stock change log (actual stock at the month boundary). Dispatched (Out) here = stock picked off the shelves in the month, which can differ slightly from the shipment count on Outbound Dispatch (an order picked on the last day of a month ships in the next). Received (In) = GRNs only; stock corrections show in Other Movement.`:'');
     // Row numbers below mirror the fixed layout just built: 4 meta rows +
     // 1 blank + header row, then movRows.length data rows, then a blank
     // and the TOTAL row — used by styleOpsBySheet further down.
