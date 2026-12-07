@@ -17,6 +17,8 @@
       SKU's assigned bin if it has no stock), stock qty is updated, and
       the supervisor gets a put-away list saying which shelf to keep each
       item on. Grade B/C stay out of sellable stock (SOP §4.3).
+   3) GRN documents panel on Inventory (GRN register CSV + any GRN as
+      PDF) so the CaratLane view-only login can download GRNs.
    ═══════════════════════════════════════════════════════════════════ */
 (function(){
   'use strict';
@@ -152,6 +154,10 @@
       #oda-detail-note{margin:8px 0;padding:8px 10px;border-radius:6px;font-size:11px;line-height:1.5}
       #oda-detail-note.wait{background:#fff3cd;border:1px solid #e8a400;color:#6b5200}
       #oda-detail-note.ok{background:#e8f5e9;border:1px solid #2e7d32;color:#1b5e20}
+      #inv-grn-panel{margin-bottom:14px}
+      #inv-grn-panel summary{list-style:none}
+      .grn-dl-btn{padding:6px 11px;border-radius:6px;border:1px solid var(--b);background:var(--s2);color:var(--t);cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap}
+      .grn-dl-btn:hover{border-color:var(--gold)}
       #rt-log .rt-recv{display:inline-block;margin-top:3px;font-size:10px;color:var(--t2)}
       .rt-plan{margin:0 0 10px;border:1px solid var(--b);border-radius:8px;padding:8px 10px;font-size:11px;background:var(--s2)}
       .rt-plan-h{font-weight:700;margin-bottom:5px}
@@ -411,6 +417,42 @@
     return r;
   });
 
-  function init(){ injectCss(); injectReturnDate(); }
+  // ── GRN downloads on the Inventory page (7 Dec 2026) ───────────────
+  // The CaratLane login (packaging_viewer) can only open Dashboard, Rack
+  // View, Inventory and Order Status, so the GRN Register (Reports page)
+  // and per-GRN Print/PDF (Inbound page) were unreachable for them. This
+  // puts a read-only copy of both on Inventory, for every role.
+  function _grnList(){ try{ return history.filter(h=>h.type==='grn'); }catch(e){ return []; } }
+  function _grnUnits(g){ return (g.items||[]).reduce((a,i)=>a+(Number(i.qty)||0),0); }
+  function renderGrnDocs(){
+    const body=document.getElementById('inv-grn-body'); if(!body) return;
+    const q=((document.getElementById('inv-grn-q')||{}).value||'').toLowerCase().trim();
+    const all=_grnList().slice().reverse();
+    const list=q?all.filter(g=>[g.id,g.asn,g.carrier,g.ts,(g.items||[]).map(i=>i.sku).join(' ')].join(' ').toLowerCase().includes(q)):all;
+    const cnt=document.getElementById('inv-grn-count'); if(cnt) cnt.textContent=all.length;
+    body.innerHTML=list.length?`<div class="tw"><table><thead><tr><th>GRN</th><th>Date</th><th>ASN</th><th>Carrier</th><th>SKUs</th><th>Units</th><th></th></tr></thead><tbody>${list.slice(0,300).map(g=>`<tr${g.voided?' style="opacity:.55"':''}><td class="mono">${_esc(g.id)}${g.voided?' <span class="pill p-out">VOIDED</span>':''}</td><td style="font-size:11px">${_esc(g.ts||'')}</td><td style="font-size:11px">${_esc(g.asn||'—')}</td><td style="font-size:11px">${_esc(g.carrier||'—')}</td><td>${new Set((g.items||[]).map(i=>i.sku)).size}</td><td>${_grnUnits(g)}</td><td><button type="button" class="grn-dl-btn" onclick="printGRN('${_esc(g.id)}')"><i class="ti ti-file-download"></i> View / PDF</button></td></tr>`).join('')}</tbody></table></div>${list.length>300?`<div style="font-size:10px;color:var(--t2);margin-top:4px">Showing latest 300 — search to find older GRNs.</div>`:''}`
+      :`<div class="empty">${q?'No GRN matches that search':'No GRNs yet'}</div>`;
+  }
+  window.renderGrnDocs=renderGrnDocs;
+  function injectGrnPanel(){
+    if(document.getElementById('inv-grn-panel')) return;
+    const page=document.getElementById('page-inventory'); if(!page) return;
+    const tb=page.querySelector('.tb');
+    const d=document.createElement('details'); d.id='inv-grn-panel'; d.className='panel';
+    d.innerHTML=`<summary class="ph" style="cursor:pointer"><i class="ti ti-file-check"></i> GRN documents (<span id="inv-grn-count">0</span>) — download GRN register or any GRN as PDF</summary>
+      <div class="pb">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+          <button type="button" class="grn-dl-btn" onclick="downloadGRNRegister()"><i class="ti ti-download"></i> Download GRN Register (CSV — all GRNs)</button>
+          <input type="text" id="inv-grn-q" placeholder="Search GRN no., ASN, carrier or SKU…" oninput="renderGrnDocs()" style="flex:1;min-width:200px">
+        </div>
+        <div id="inv-grn-body"></div>
+      </div>`;
+    if(tb&&tb.parentNode===page) tb.insertAdjacentElement('afterend',d); else page.insertBefore(d,page.firstChild);
+    d.addEventListener('toggle',()=>{ if(d.open) renderGrnDocs(); });
+    const cnt=document.getElementById('inv-grn-count'); if(cnt) cnt.textContent=_grnList().length;
+  }
+  wrap('renderInv',orig=>function(){ const r=orig.apply(this,arguments); try{ injectGrnPanel(); const c=document.getElementById('inv-grn-count'); if(c) c.textContent=_grnList().length; const d=document.getElementById('inv-grn-panel'); if(d&&d.open) renderGrnDocs(); }catch(e){} return r; });
+
+  function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
 })();
