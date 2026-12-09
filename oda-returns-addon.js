@@ -17,6 +17,8 @@
       SKU's assigned bin if it has no stock), stock qty is updated, and
       the supervisor gets a put-away list saying which shelf to keep each
       item on. Grade B/C stay out of sellable stock (SOP §4.3).
+   4) Items not dispatched (out of stock at pick, or short in the box) are
+      shown on dispatch cards, the dispatch Print note and the Proforma.
    3) GRN documents panel on Inventory (GRN register CSV + any GRN as
       PDF) so the CaratLane view-only login can download GRNs.
    ═══════════════════════════════════════════════════════════════════ */
@@ -158,6 +160,8 @@
       #inv-grn-panel summary{list-style:none}
       .grn-dl-btn{padding:6px 11px;border-radius:6px;border:1px solid var(--b);background:var(--s2);color:var(--t);cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap}
       .grn-dl-btn:hover{border-color:var(--gold)}
+      .nd-box{margin:6px 0;padding:6px 9px;border-radius:6px;background:#fdecea;border:1px solid #e57373;color:#8e1c12;font-size:11px;line-height:1.5}
+      .nd-box .nd-why{color:#a0473d;font-size:10px}
       #rt-log .rt-recv{display:inline-block;margin-top:3px;font-size:10px;color:var(--t2)}
       .rt-plan{margin:0 0 10px;border:1px solid var(--b);border-radius:8px;padding:8px 10px;font-size:11px;background:var(--s2)}
       .rt-plan-h{font-weight:700;margin-bottom:5px}
@@ -237,6 +241,7 @@
   wrap('renderPackedOrdersList',orig=>function(){
     const r=orig.apply(this,arguments);
     try{ decoratePackedList(); renderOdaBanner(); }catch(e){}
+    try{ decorateNotDispatched('dispatch-packed-list','packed'); }catch(e){}
     if(odaState!=='ok'||Date.now()-odaLoadedAt>20000) loadOdaApprovals().then(()=>{ try{ decoratePackedList(); renderOdaBanner(); updateDetailNote(); }catch(e){} });
     return r;
   });
@@ -452,6 +457,87 @@
     const cnt=document.getElementById('inv-grn-count'); if(cnt) cnt.textContent=_grnList().length;
   }
   wrap('renderInv',orig=>function(){ const r=orig.apply(this,arguments); try{ injectGrnPanel(); const c=document.getElementById('inv-grn-count'); if(c) c.textContent=_grnList().length; const d=document.getElementById('inv-grn-panel'); if(d&&d.open) renderGrnDocs(); }catch(e){} return r; });
+
+  // ── Items NOT dispatched, shown on dispatch cards / Print / Proforma (9 Dec 2026) ──
+  // Two sources: (1) the "OUT OF STOCK at pick — sent without: …" note the
+  // pick screen writes on the order, (2) anything still on the order that
+  // the packed/dispatched record doesn't contain (a short that was never
+  // marked). Lines that were never on the WMS order can't be known here.
+  function _parseOos(notes){
+    const out=[];
+    String(notes||'').replace(/OUT OF STOCK at pick — sent without: (.*?) · marked by ([^,|]+), ([^|]+)/g,(m,list,by,at)=>{
+      list.split(/, (?=[A-Z0-9][A-Z0-9-]* x\d)/).forEach(part=>{
+        const mm=/^([A-Z0-9][A-Z0-9-]*) x(\d+)(?: \((.*)\))?$/.exec(part.trim());
+        if(mm) out.push({sku:mm[1],qty:+mm[2],reason:'Out of stock at pick',note:mm[3]||'',by:by.trim(),at:at.trim()});
+      });
+      return m;
+    });
+    return out;
+  }
+  function notDispatchedFor(orderId,rec){
+    const o=_orderById(orderId); if(!o) return [];
+    const list=_parseOos(o.notes);
+    if(rec&&Array.isArray(rec.items)){
+      const sent={}; rec.items.forEach(i=>{ sent[i.sku]=(sent[i.sku]||0)+(+i.qty||0); });
+      const want={}; (o.items||[]).forEach(i=>{ want[i.sku]=(want[i.sku]||0)+(+i.qty||0); });
+      Object.keys(want).forEach(k=>{ const d=want[k]-(sent[k]||0); if(d>0) list.push({sku:k,qty:d,reason:'Short — on the order but not in the box'}); });
+    }
+    return list;
+  }
+  window.notDispatchedFor=notDispatchedFor;
+  function _skuLabel(sku){ try{ const x=SKUS.find(z=>z.sku===sku); return x?`${x.sub} — ${x.variant}`:''; }catch(e){ return ''; } }
+  function _ndHtmlApp(list){
+    return `<div class="nd-box"><b><i class="ti ti-alert-triangle"></i> Not dispatched in this order (${list.reduce((a,x)=>a+x.qty,0)} unit${list.reduce((a,x)=>a+x.qty,0)>1?'s':''}):</b> ${list.map(x=>`<span class="mono">${_esc(x.sku)}</span> × ${x.qty} <span class="nd-why">(${_esc(x.reason)}${x.note?' — '+_esc(x.note):''})</span>`).join('; ')}</div>`;
+  }
+  function _ndHtmlPrint(list){
+    return `<div style="border:2px solid #c0392b;background:#fdecea;color:#7b1d14;border-radius:6px;padding:8px 10px;margin:10px 0;font-size:12px;line-height:1.5">
+      <div style="font-weight:700;margin-bottom:4px">NOT DISPATCHED in this order — ${list.reduce((a,x)=>a+x.qty,0)} unit(s) pending</div>
+      <table style="width:100%;border-collapse:collapse;margin:0;font-size:11px"><thead><tr><th style="text-align:left;border:1px solid #e3b4ae;padding:4px;background:#f8d7d3">SKU</th><th style="text-align:left;border:1px solid #e3b4ae;padding:4px;background:#f8d7d3">Item</th><th style="text-align:center;border:1px solid #e3b4ae;padding:4px;background:#f8d7d3">Qty</th><th style="text-align:left;border:1px solid #e3b4ae;padding:4px;background:#f8d7d3">Reason</th></tr></thead><tbody>
+      ${list.map(x=>`<tr><td style="border:1px solid #e3b4ae;padding:4px;font-family:monospace">${_esc(x.sku)}</td><td style="border:1px solid #e3b4ae;padding:4px">${_esc(_skuLabel(x.sku))}</td><td style="border:1px solid #e3b4ae;padding:4px;text-align:center">${x.qty}</td><td style="border:1px solid #e3b4ae;padding:4px">${_esc(x.reason)}${x.note?' — '+_esc(x.note):''}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  function decorateNotDispatched(listId,type){
+    const el=document.getElementById(listId); if(!el) return;
+    el.querySelectorAll('.hist-entry').forEach(entry=>{
+      const idEl=entry.querySelector('.hist-id'); if(!idEl||entry.querySelector('.nd-box')) return;
+      const rec=_packedById(idEl.textContent.trim()); if(!rec||rec.type!==type) return;
+      const list=notDispatchedFor(rec.orderId,rec); if(!list.length) return;
+      const body=entry.querySelector('.hist-body')||entry;
+      const first=body.firstElementChild;
+      if(first) first.insertAdjacentHTML('afterend',_ndHtmlApp(list)); else body.insertAdjacentHTML('afterbegin',_ndHtmlApp(list));
+    });
+  }
+  wrap('renderDispatchCompletedLog',orig=>function(){ const r=orig.apply(this,arguments); try{ decorateNotDispatched('disp-dispatch-log','dispatched'); }catch(e){} return r; });
+  wrap('_pfiLabelHtml',orig=>function(o,packed,disp){
+    let html=orig.apply(this,arguments);
+    try{
+      const list=notDispatchedFor(o&&o.id,disp||packed);
+      if(list.length) html=html.replace('<div class="totals">',_ndHtmlPrint(list)+'<div class="totals">');
+    }catch(e){}
+    return html;
+  });
+  wrap('printDispatch',orig=>function(dispatchId){
+    let list=[];
+    try{ const d=history.find(h=>h.id===dispatchId&&h.type==='dispatched'); if(d) list=notDispatchedFor(d.orderId,d); }catch(e){}
+    if(!list.length) return orig.apply(this,arguments);
+    const realOpen=window.open; let done=false;
+    window.open=function(){
+      const w=realOpen.apply(window,arguments);
+      try{
+        if(w&&w.document){
+          const dw=w.document.write.bind(w.document);
+          w.document.write=function(h){
+            let s=String(h);
+            if(!done&&s.includes('</table>')){ s=s.replace('</table>','</table>'+_ndHtmlPrint(list)); done=true; }
+            else if(!done&&s.includes('</body>')){ s=s.replace('</body>',_ndHtmlPrint(list)+'</body>'); done=true; }
+            return dw(s);
+          };
+        }
+      }catch(e){}
+      return w;
+    };
+    try{ return orig.apply(this,arguments); } finally{ window.open=realOpen; }
+  });
 
   function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
