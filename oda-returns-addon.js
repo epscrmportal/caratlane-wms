@@ -19,6 +19,8 @@
       item on. Grade B/C stay out of sellable stock (SOP §4.3).
    4) Items not dispatched (out of stock at pick, or short in the box) are
       shown on dispatch cards, the dispatch Print note and the Proforma.
+   5) Pick screen: if a Monte Carlo unisex sweater size is out of stock, the
+      picker can swap the line to the grey Male/Female sweater of that size.
    3) GRN documents panel on Inventory (GRN register CSV + any GRN as
       PDF) so the CaratLane view-only login can download GRNs.
    ═══════════════════════════════════════════════════════════════════ */
@@ -538,6 +540,49 @@
     };
     try{ return orig.apply(this,arguments); } finally{ window.open=realOpen; }
   });
+
+  // ── Monte Carlo (unisex) sweater out of stock → allow grey Male/Female of the same size (10 Dec 2026) ──
+  // On the pick screen, a UNI-MC-U-<size> line that can't be filled from stock
+  // gets "Use Male <size>" / "Use Female <size>" buttons for grey sweaters of
+  // that size that are in stock. The picker chooses; the order line is swapped
+  // (merged if the order already has that SKU) and the swap is logged.
+  let __subTarget=null;
+  wrap('unisexTwinSku',orig=>function(sku){
+    if(__subTarget&&__subTarget.from===sku) return __subTarget.to;
+    return orig.apply(this,arguments);
+  });
+  function _gendTwins(sku){
+    const m=/^UNI-MC-U-(\w+)$/.exec(sku||''); if(!m) return [];
+    const out=[];
+    [['M','Male'],['F','Female']].forEach(([g,label])=>{
+      const t=`UNI-GS-${g}-${m[1]}`;
+      let ok=false; try{ ok=SKUS.some(s=>s.sku===t); }catch(e){}
+      const q=((inv[t]||{}).qty)||0;
+      if(ok&&q>0) out.push({sku:t,label,qty:q});
+    });
+    return out;
+  }
+  wrap('pickUnisexBtn',orig=>function(ctx,exp,pq,done,ex){
+    const r=orig.apply(this,arguments);
+    if(r||done||ex||pq>0||!exp) return r;
+    const have=((inv[exp.sku]||{}).qty)||0;
+    if(have>=exp.qty) return r;
+    const tw=_gendTwins(exp.sku); if(!tw.length) return r;
+    return tw.map(t=>`<button class="btn-sm" title="${_esc(exp.sku)} has ${have} in stock — swap this line to ${_esc(t.sku)} (${t.qty} in stock)" onclick="substituteUnisexToGendered('${ctx}','${_esc(exp.sku)}','${t.sku}')"><i class="ti ti-replace"></i>Use ${t.label} ${_esc(exp.variant||'')}</button> `).join('');
+  });
+  window.substituteUnisexToGendered=async function(ctx,sku,to){
+    const realDlg=window.uxDialog;
+    window.uxDialog=function(opts){
+      try{
+        const s=SKUS.find(x=>x.sku===to)||{};
+        opts=Object.assign({},opts,{message:`${sku} (Monte Carlo unisex) is not available in the warehouse. Replace this line with ${s.sub||to} — ${s.variant||''} (same size)? Only do this if CaratLane is fine with the grey sweater for this person.`});
+      }catch(e){}
+      return realDlg.call(this,opts);
+    };
+    __subTarget={from:sku,to};
+    try{ await substitutePickLine(ctx,sku); }
+    finally{ __subTarget=null; window.uxDialog=realDlg; }
+  };
 
   function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
