@@ -551,6 +551,12 @@
     if(__subTarget&&__subTarget.from===sku) return __subTarget.to;
     return orig.apply(this,arguments);
   });
+  // Where to pick a SKU from: the shelf the pick screen would send the picker to.
+  function _binOf(sku){
+    try{ const l=(getPickLocations(sku,[])||[])[0]; if(l) return {txt:fmtLoc(`${l.rack}-${l.shelf}`),code:`${l.rack}-${l.shelf}`,qty:l.avail!=null?l.avail:l.qty}; }catch(e){}
+    try{ const l=liveLoc(sku); if(l&&l.rack!=null) return {txt:fmtLoc(`${l.rack}-${l.shelf}`),code:`${l.rack}-${l.shelf}`,qty:((inv[sku]||{}).qty)||0}; }catch(e){}
+    return null;
+  }
   function _gendTwins(sku){
     const m=/^UNI-MC-U-(\w+)$/.exec(sku||''); if(!m) return [];
     const out=[];
@@ -558,7 +564,7 @@
       const t=`UNI-GS-${g}-${m[1]}`;
       let ok=false; try{ ok=SKUS.some(s=>s.sku===t); }catch(e){}
       const q=((inv[t]||{}).qty)||0;
-      if(ok&&q>0) out.push({sku:t,label,qty:q});
+      if(ok&&q>0) out.push({sku:t,label,qty:q,where:_binOf(t)});
     });
     return out;
   }
@@ -568,20 +574,23 @@
     const have=((inv[exp.sku]||{}).qty)||0;
     if(have>=exp.qty) return r;
     const tw=_gendTwins(exp.sku); if(!tw.length) return r;
-    return tw.map(t=>`<button class="btn-sm" title="${_esc(exp.sku)} has ${have} in stock — swap this line to ${_esc(t.sku)} (${t.qty} in stock)" onclick="substituteUnisexToGendered('${ctx}','${_esc(exp.sku)}','${t.sku}')"><i class="ti ti-replace"></i>Use ${t.label} ${_esc(exp.variant||'')}</button> `).join('');
+    return tw.map(t=>`<button class="btn-sm" title="${_esc(exp.sku)} has ${have} in stock — swap this line to ${_esc(t.sku)} (${t.qty} in stock)" onclick="substituteUnisexToGendered('${ctx}','${_esc(exp.sku)}','${t.sku}')"><i class="ti ti-replace"></i>Use ${t.label} ${_esc(exp.variant||'')}${t.where?` · <b>${_esc(t.where.txt)}</b>`:''}</button> `).join('');
   });
   window.substituteUnisexToGendered=async function(ctx,sku,to){
     const realDlg=window.uxDialog;
     window.uxDialog=function(opts){
       try{
         const s=SKUS.find(x=>x.sku===to)||{};
-        opts=Object.assign({},opts,{message:`${sku} (Monte Carlo unisex) is not available in the warehouse. Replace this line with ${s.sub||to} — ${s.variant||''} (same size)? Only do this if CaratLane is fine with the grey sweater for this person.`});
+        const w=_binOf(to);
+        opts=Object.assign({},opts,{message:`${sku} (Monte Carlo unisex) is not available in the warehouse. Replace this line with ${s.sub||to} — ${s.variant||''} (same size)?\n\nPick it from: ${w?w.txt+' ('+w.code+', '+w.qty+' in stock)':'location not set — check Inventory'}\n\nOnly do this if CaratLane is fine with the grey sweater for this person.`});
       }catch(e){}
       return realDlg.call(this,opts);
     };
     __subTarget={from:sku,to};
-    try{ await substitutePickLine(ctx,sku); }
+    let swapped=false;
+    try{ await substitutePickLine(ctx,sku); const c=_pickCtx(ctx); swapped=!!(c&&c.order.items.some(i=>i.sku===to)&&!c.order.items.some(i=>i.sku===sku)); }
     finally{ __subTarget=null; window.uxDialog=realDlg; }
+    if(swapped){ const w=_binOf(to); if(w) setTimeout(()=>toast(`Pick ${to} from ${w.txt} (${w.code})`,'s'),600); }
   };
 
   function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
