@@ -593,6 +593,33 @@
     if(swapped){ const w=_binOf(to); if(w) setTimeout(()=>toast(`Pick ${to} from ${w.txt} (${w.code})`,'s'),600); }
   };
 
+  // ── Add product: make sure a new SKU really reaches the shared catalog (11 Dec 2026) ──
+  // addSKU sent the in-memory field "shortCode" (and abcPct) to the skus
+  // table, which has no such columns, so Supabase rejected the row without
+  // any error shown. The SKU then existed only in the browser that added it
+  // (UNI-MC-U-46 was missing for every other login). Send only real columns
+  // and tell the user if the save fails.
+  window.addSKU=async function(skuObj){
+    if(SKUS.find(s=>s.sku===skuObj.sku)){toast('SKU already exists','w');return false;}
+    SKUS.push(skuObj);
+    if(!inv[skuObj.sku]) inv[skuObj.sku]={qty:0,rack:skuObj.rack,shelf:skuObj.shelf};
+    await assignShortCodes();
+    const row={sku:skuObj.sku,cat:skuObj.cat,sub:skuObj.sub,variant:skuObj.variant,rack:skuObj.rack,shelf:skuObj.shelf,
+      short_code:skuObj.shortCode!=null?skuObj.shortCode:null,price:skuObj.price!=null?skuObj.price:null};
+    try{
+      const {error}=await supa.from('skus').upsert(row,{onConflict:'sku'});
+      if(error) throw error;
+      await saveInv();
+      try{ logAudit('SKU_ADDED','skus',skuObj.sku,null,row); }catch(e){}
+      toast('SKU '+skuObj.sku+' added successfully','s');
+      return true;
+    }catch(e){
+      console.error('addSKU error:',e);
+      toast('SKU '+skuObj.sku+' NOT saved to the server ('+(e.message||e)+') — other logins will not see it. Ask an admin.','w');
+      return true;
+    }
+  };
+
   function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
 })();
