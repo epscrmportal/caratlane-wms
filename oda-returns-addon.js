@@ -620,6 +620,28 @@
     }
   };
 
+  // ── Inbound GRN log was blank (12 Dec 2026) ──
+  // The GRN log is drawn once when the Inbound page opens. If the page opens
+  // before GRN history has finished downloading (on login, refresh, or when
+  // Inbound is the page the app reopens on) it showed "No GRNs created yet"
+  // and was never redrawn. Redraw it whenever history finishes loading.
+  function _ibActive(){ const p=document.getElementById('page-inbound'); return !!(p&&p.classList.contains('active')); }
+  function _redrawIb(){ try{ if(_ibActive()&&typeof renderIbLog==='function') renderIbLog(); }catch(e){} }
+  wrap('loadHist',orig=>async function(){
+    const r=await orig.apply(this,arguments);
+    _redrawIb();
+    return r;
+  });
+  wrap('nav',orig=>function(tab){
+    const r=orig.apply(this,arguments);
+    if(tab==='inbound'){ setTimeout(_redrawIb,1500); setTimeout(_redrawIb,5000); }
+    return r;
+  });
+  (function waitHist(n){
+    try{ if(Array.isArray(history)&&history.some(h=>h.type==='grn')){ _redrawIb(); return; } }catch(e){}
+    if(n<60) setTimeout(()=>waitHist(n+1),1000);
+  })(0);
+
   function init(){ injectCss(); injectReturnDate(); injectGrnPanel(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
 })();
