@@ -14,7 +14,7 @@
    ═══════════════════════════════════════════════════════════════════ */
 (function(){
   'use strict';
-  const API='/api/shipmozo';
+  const API='https://lqpqsrdxcxefxvobmnjc.supabase.co/functions/v1/hyper-function';
   const NO_ROLES=['viewer','packaging_viewer'];
   let rates=null;          // last rate list for the selected order
   let picked=null;         // chosen courier
