@@ -70,13 +70,13 @@ async function authenticate(req) {
 async function sz(method, path, payload) {
   const pub = process.env.SHIPMOZO_PUBLIC_KEY, priv = process.env.SHIPMOZO_PRIVATE_KEY;
   if (!pub || !priv) return { ok: false, message: 'Shipmozo keys are not set up on the server yet (Vercel environment variables)', data: null, notConfigured: true };
-  const headers = { 'public-key': pub, 'private-key': priv };
+  const headers = { 'public-key': pub, 'private-key': priv, 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; EPS-WMS/1.0)' };
   const opt = { method, headers };
   if (method !== 'GET') { headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(payload || {}); }
   try {
     const r = await fetch(BASE + path, opt);
     const text = await r.text();
-    let j; try { j = JSON.parse(text); } catch (e) { return { ok: false, message: `Shipmozo returned an unreadable reply (HTTP ${r.status})`, data: null }; }
+    let j; try { j = JSON.parse(text); } catch (e) { return { ok: false, message: `Shipmozo returned an unreadable reply (HTTP ${r.status}): ${String(text).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160)}`, data: null }; }
     // Success is result === "1" (HTTP is usually 200 even on failure) — guide §3
     return { ok: String(j.result) === '1', message: j.message || '', data: j.data, raw: j };
   } catch (e) {
