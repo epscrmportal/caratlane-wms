@@ -137,6 +137,21 @@
     return best||dispatchEntry(orderId);
   }
 
+  // ── saved status written by the scheduled check (public.shipment_tracking) ──
+  async function savedRow(awb){
+    try{ var r=await supa.from('shipment_tracking').select('status,stage,events,checked_at,last_error').eq('awb',String(awb)).maybeSingle(); return (r&&r.data)||null; }catch(e){ return null; }
+  }
+  function ago(iso){
+    var t=new Date(iso).getTime(); if(!t) return '';
+    var m=Math.max(0,Math.round((Date.now()-t)/60000));
+    if(m<2) return 'just now'; if(m<60) return m+' min ago';
+    var h=Math.round(m/60); if(h<24) return h+(h===1?' hour':' hours')+' ago';
+    var d=Math.round(h/24); return d+(d===1?' day':' days')+' ago';
+  }
+  function fromSaved(row){
+    return {current:row.status||'', events:(Array.isArray(row.events)?row.events:[]).map(function(e){ var d=parseWhen(e.at); return {d:d,rawWhen:e.at,status:String(e.status||''),place:String(e.place||''),note:String(e.note||'')}; }).filter(function(e){ return e.status; })};
+  }
+
   // ── card ───────────────────────────────────────────────────────────
   function card(){ return document.getElementById('sztr-card'); }
   function ensureCard(host){
@@ -149,11 +164,11 @@
       c.innerHTML=head+'<button id="sztr-refresh">Retry</button></div><div class="sztr-meta">AWB '+esc(entry.awb)+' · '+esc(entry.courierPartner||'')+'</div><div class="sztr-err" style="margin-top:8px">Could not get tracking: '+esc((res&&res.error)||'no reply')+'</div>';
       wire(c,entry); return;
     }
-    var n=normalise(res.tracking);
+    var n=res.saved?fromSaved(res.saved):normalise(res.tracking);
     var cur=stageOf(n.current);
     var badge='<span class="sztr-badge" style="background:'+cur.c+'">'+esc(cur.k==='other'?(n.current||'Status unknown'):cur.label)+'</span>';
     var html=head+(n.current?badge:'')+'<button id="sztr-refresh">Refresh</button></div>';
-    html+='<div class="sztr-meta">AWB '+esc(entry.awb)+' · '+esc(entry.courierPartner||'')+(n.current&&cur.k!=='other'&&n.current!==cur.label?' · courier says: '+esc(n.current):'')+'</div>';
+    html+='<div class="sztr-meta">AWB '+esc(entry.awb)+' · '+esc(entry.courierPartner||'')+(n.current&&cur.k!=='other'&&n.current!==cur.label?' · courier says: '+esc(n.current):'')+(res.saved?' · last checked '+esc(ago(res.saved.checked_at))+' (auto-checked every ~3 hours)':' · checked just now')+'</div>';
     if(n.events.length){
       html+='<div class="sztr-list" style="margin-top:12px">';
       n.events.forEach(function(e){
@@ -164,7 +179,7 @@
     } else {
       html+='<div class="sztr-note" style="margin-top:10px">Shipmozo has no scan history for this AWB yet. Updates usually start once the courier picks the parcel up.</div>';
     }
-    var raw=''; try{ raw=JSON.stringify(res.tracking,null,2); }catch(e){}
+    var raw=''; if(!res.saved){ try{ raw=JSON.stringify(res.tracking,null,2); }catch(e){} }
     if(raw) html+='<details><summary>Full Shipmozo reply</summary><pre>'+esc(raw.slice(0,6000))+'</pre></details>';
     c.innerHTML=html; wire(c,entry);
   }
@@ -188,6 +203,9 @@
     var c=ensureCard(host);
     if(!entry){ c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking</span></div><div class="sztr-note">Not dispatched yet — tracking appears here once the parcel has an AWB.</div>'; return; }
     if(!/shipmozo/i.test(String(entry.courierPartner||''))){ renderOther(c,entry); return; }
+    var row=await savedRow(entry.awb);
+    if(card()!==c) return;
+    if(row&&row.checked_at&&(row.status||(row.events&&row.events.length))){ renderResult(c,entry,{ok:true,saved:row}); return; }
     c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking · Shipmozo</span></div><div class="sztr-note">Getting the latest status from Shipmozo…</div>';
     var res=await trackAwb(entry.awb,false);
     if(card()===c) renderResult(c,entry,res);
