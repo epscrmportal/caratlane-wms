@@ -21,7 +21,7 @@
     if(document.getElementById('sztr-style')) return;
     var st=document.createElement('style'); st.id='sztr-style';
     st.textContent=[
-      '#sztr-card{margin-top:14px;padding:14px 16px;border:1px solid #2f3a47;border-radius:10px;background:#1b2129;color:#ecedef}',
+      '#sztr-card{margin:0 0 14px 0;padding:14px 16px;border:1px solid #2f3a47;border-radius:10px;background:#1b2129;color:#ecedef}',
       '#sztr-card *{box-sizing:border-box}',
       '#sztr-card .sztr-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}',
       '#sztr-card .sztr-title{font-weight:700;font-size:14px;color:#ecedef}',
@@ -141,7 +141,7 @@
   function card(){ return document.getElementById('sztr-card'); }
   function ensureCard(host){
     var c=card(); if(c) c.remove();
-    c=document.createElement('div'); c.id='sztr-card'; host.appendChild(c); return c;
+    c=document.createElement('div'); c.id='sztr-card'; host.insertBefore(c,host.firstChild); return c;
   }
   function renderResult(c, entry, res){
     var head='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking · Shipmozo</span>';
