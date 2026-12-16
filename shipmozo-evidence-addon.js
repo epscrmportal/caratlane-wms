@@ -22,6 +22,7 @@
 (function(){
   'use strict';
   const WINDOW_DAYS=7;
+  const MAX_PHOTO_CHARS=150000; // keep each stored photo small (free Supabase plan: 500 MB total)
   const NO_ROLES=['viewer','packaging_viewer'];
   const TAPE=['tape_length','tape_breadth','tape_height'];
   const LABEL={tape_length:'Tape on LENGTH',tape_breadth:'Tape on BREADTH',tape_height:'Tape on HEIGHT',label_awb:'Parcel with label & AWB visible',parcel_sealed:'Sealed parcel (optional)',scale:'Dead weight on scale',scale_late:'Dead weight on scale (added at dispatch)'};
@@ -75,7 +76,8 @@
     if(!file||!file.type||file.type.indexOf('image/')!==0){ toastMsg('Please choose an image'); return false; }
     if(file.size>15*1024*1024){ toastMsg('Photo is too large (max 15 MB)'); return false; }
     let data;
-    try{ data=await compressImageFile(file,1280,0.72); }catch(e){ toastMsg('Could not process that photo — try another'); return false; }
+    try{ data=await compressImageFile(file,1000,0.6); if(data&&data.length>MAX_PHOTO_CHARS) data=await compressImageFile(file,800,0.5); }catch(e){ toastMsg('Could not process that photo — try another'); return false; }
+    if(!data||data.length>MAX_PHOTO_CHARS){ toastMsg('Photo is still too large after shrinking — retake it with a plainer background'); return false; }
     const r=await supa.from('evidence_photos').insert({order_id:orderId,awb:awb||null,kind,photo:data,actor:me()});
     if(r.error){ toastMsg('Could not save photo: '+(r.error.message||'error')); return false; }
     logEv(orderId,'evidence_photo',{kind,awb:awb||null});
