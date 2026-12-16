@@ -1,0 +1,353 @@
+/* ═══════════════════════════════════════════════════════════════════
+   CaratLane WMS add-on — Shipmozo weight / dimension dispute evidence
+   -------------------------------------------------------------------
+   Shipmozo's Terms say a weight charge must be disputed from the panel
+   within 7 days, with 3 images: (1) the parcel with label + AWB visible,
+   (2) length / breadth / height being measured with a tape, (3) the dead
+   weight on a weighing machine. This add-on makes sure the WMS captures
+   all of it:
+     • Dispatch page, inside the Shipmozo box: photo slots for the 3 tape
+       measurements + the label/AWB photo (+ optional sealed-parcel photo).
+       Booking is blocked until the scale photo and 3 tape photos exist;
+       "Confirm dispatch" is blocked for a Shipmozo parcel until the
+       label/AWB photo exists.
+     • Every Shipmozo booking now also logs the exact weight / dimensions /
+       declared value that was sent to Shipmozo (and the packed figures).
+     • A "Shipmozo disputes" button (bottom-right): log an extra-weight
+       charge, 7-day countdown, mark raised/accepted, and a one-click
+       DISPUTE PACK per parcel (facts + every photo + copy-ready summary).
+   Photos go to the table public.evidence_photos (append-only).
+   Load AFTER shipmozo-addon.js.
+   ═══════════════════════════════════════════════════════════════════ */
+(function(){
+  'use strict';
+  const WINDOW_DAYS=7;
+  const NO_ROLES=['viewer','packaging_viewer'];
+  const TAPE=['tape_length','tape_breadth','tape_height'];
+  const LABEL={tape_length:'Tape on LENGTH',tape_breadth:'Tape on BREADTH',tape_height:'Tape on HEIGHT',label_awb:'Parcel with label & AWB visible',parcel_sealed:'Sealed parcel (optional)',scale:'Dead weight on scale'};
+  const evCache={};   // orderId -> {kinds:{kind:[rows]}, scale:bool, loaded:true}
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function toastMsg(m,t){ try{ toast(m,t||'w'); }catch(e){ console.warn(m); } }
+  function role(){ try{ return (currentProfile&&currentProfile.role)||''; }catch(e){ return ''; } }
+  function me(){ try{ return (currentProfile&&(currentProfile.full_name||currentProfile.email))||'unknown'; }catch(e){ return 'unknown'; } }
+  function packedRec(){ const id=($('disp-order-select')||{}).value; try{ return history.find(h=>h.id===id)||null; }catch(e){ return null; } }
+  function inr(n){ return '₹'+(Number(n)||0).toLocaleString('en-IN',{maximumFractionDigits:2}); }
+  function fmtTs(t){ if(!t) return '—'; const d=new Date(t); return isNaN(d)?String(t):d.toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  function dj(d){ if(!d) return {}; if(typeof d==='string'){ try{ return JSON.parse(d); }catch(e){ return {}; } } return d; }
+  function logEv(orderId,type,detail){ try{ if(typeof logOrderEvent==='function') return logOrderEvent(orderId,type,me(),detail); }catch(e){} }
+
+  // ── evidence storage ────────────────────────────────────────────────
+  async function fetchEvidence(orderId){
+    const out={kinds:{},scale:false,loaded:true,error:null};
+    try{
+      const r=await supa.from('evidence_photos').select('id,kind,awb,actor,taken_at').eq('order_id',orderId).order('taken_at',{ascending:true});
+      if(r.error) throw r.error;
+      (r.data||[]).forEach(x=>{ (out.kinds[x.kind]=out.kinds[x.kind]||[]).push(x); });
+    }catch(e){ out.error=(e&&e.message)||'could not load'; }
+    try{
+      const h=await supa.from('history').select('id').eq('order_id',orderId).not('weight_photo','is',null).limit(1);
+      out.scale=!!(h.data&&h.data.length);
+    }catch(e){}
+    evCache[orderId]=out; return out;
+  }
+  async function saveEvidence(orderId,awb,kind,file){
+    if(!file||!file.type||file.type.indexOf('image/')!==0){ toastMsg('Please choose an image'); return false; }
+    if(file.size>15*1024*1024){ toastMsg('Photo is too large (max 15 MB)'); return false; }
+    let data;
+    try{ data=await compressImageFile(file,1280,0.72); }catch(e){ toastMsg('Could not process that photo — try another'); return false; }
+    const r=await supa.from('evidence_photos').insert({order_id:orderId,awb:awb||null,kind,photo:data,actor:me()});
+    if(r.error){ toastMsg('Could not save photo: '+(r.error.message||'error')); return false; }
+    logEv(orderId,'evidence_photo',{kind,awb:awb||null});
+    return true;
+  }
+  async function fetchPhotos(orderId){
+    const out=[];
+    try{
+      const r=await supa.from('evidence_photos').select('id,kind,awb,actor,taken_at,photo').eq('order_id',orderId).order('taken_at',{ascending:true});
+      (r.data||[]).forEach(x=>out.push(x));
+    }catch(e){}
+    try{
+      const h=await supa.from('history').select('id,weight_photo,packer,pack_end_ts,ts').eq('order_id',orderId).not('weight_photo','is',null).limit(1);
+      if(h.data&&h.data[0]) out.unshift({id:'scale',kind:'scale',actor:h.data[0].packer,taken_at:h.data[0].pack_end_ts||h.data[0].ts,photo:h.data[0].weight_photo});
+    }catch(e){}
+    return out;
+  }
+  function missingBeforeBooking(c){
+    const m=[]; if(!c) return ['evidence still loading — wait a moment'];
+    if(c.error) return ['evidence table not reachable ('+c.error+')'];
+    if(!c.scale) m.push('weighing-scale photo (from packing)');
+    TAPE.forEach(k=>{ if(!(c.kinds[k]||[]).length) m.push(LABEL[k]+' photo'); });
+    return m;
+  }
+
+  // ── photo slots (used on the Dispatch page and in the dispute pack) ─
+  function slotRow(orderId,kind,c,required){
+    const n=((c&&c.kinds[kind])||[]).length;
+    const ok=n>0;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px;flex-wrap:wrap">'+
+      '<span style="width:16px;text-align:center;color:'+(ok?'var(--st,#1b7a3d)':(required?'var(--ct,#b3261e)':'var(--t2)'))+'">'+(ok?'✓':(required?'✗':'○'))+'</span>'+
+      '<span style="flex:1;min-width:150px">'+esc(LABEL[kind])+(required?'':' <span style="color:var(--t2)">(optional)</span>')+(n>1?' · '+n+' photos':'')+'</span>'+
+      '<label class="btn-sm" style="cursor:pointer;margin:0"><i class="ti ti-camera"></i> '+(ok?'Add another':'Take photo')+
+      '<input type="file" accept="image/*" capture="environment" data-szev-kind="'+kind+'" style="display:none"></label></div>';
+  }
+  function slotsHtml(orderId,c){
+    const scaleOk=c&&c.scale;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px"><span style="width:16px;text-align:center;color:'+(scaleOk?'var(--st,#1b7a3d)':'var(--ct,#b3261e)')+'">'+(scaleOk?'✓':'✗')+'</span><span style="flex:1">'+esc(LABEL.scale)+' <span style="color:var(--t2)">(taken at packing)</span></span></div>'+
+      TAPE.map(k=>slotRow(orderId,k,c,true)).join('')+
+      slotRow(orderId,'label_awb',c,true)+
+      slotRow(orderId,'parcel_sealed',c,false);
+  }
+  function wireSlots(root,orderId,getAwb,after){
+    root.querySelectorAll('input[data-szev-kind]').forEach(inp=>inp.addEventListener('change',async()=>{
+      const f=inp.files&&inp.files[0]; if(!f) return;
+      const lbl=inp.parentNode;
+      lbl.style.opacity='0.5';
+      const ok=await saveEvidence(orderId,getAwb(),inp.getAttribute('data-szev-kind'),f);
+      inp.value=''; lbl.style.opacity='';
+      if(ok){ await fetchEvidence(orderId); toastMsg('Photo saved','s'); }
+      if(after) after();
+    }));
+  }
+
+  // ── Dispatch page box ───────────────────────────────────────────────
+  function currentAwb(){ const a=(($('disp-awb')||{}).value||'').trim(); return a||null; }
+  async function renderDispatchBox(){
+    const p=packedRec(); const host=$('szm-box'); if(!host) return;
+    let box=$('szev-box');
+    if(!p){ if(box) box.style.display='none'; return; }
+    if(!box){
+      box=document.createElement('div'); box.id='szev-box';
+      box.style.cssText='border:0.5px dashed var(--b);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:#fff';
+      const anchor=$('szm-booked'); host.insertBefore(box,anchor||host.children[1]||null);
+    }
+    box.style.display='block';
+    const oid=p.orderId;
+    box.innerHTML='<div style="font-size:11px;font-weight:600;margin-bottom:2px"><i class="ti ti-shield-check"></i> Dispute evidence <span style="font-weight:400;color:var(--t2)">— Shipmozo needs these to refund a weight / size charge</span></div><div style="font-size:10px;color:var(--t2)">Loading…</div>';
+    const c=await fetchEvidence(oid);
+    if((($('disp-order-select')||{}).value)!==p.id) return;
+    const miss=missingBeforeBooking(c);
+    box.innerHTML='<div style="font-size:11px;font-weight:600;margin-bottom:2px"><i class="ti ti-shield-check"></i> Dispute evidence <span style="font-weight:400;color:var(--t2)">— Shipmozo needs these to refund a weight / size charge</span></div>'+
+      '<div style="font-size:10px;color:var(--t2);margin-bottom:4px">Measure the sealed parcel with a tape: one photo per side showing the tape and the number. Required before booking. The label &amp; AWB photo is required before Confirm dispatch.</div>'+
+      (c.error?'<div style="font-size:10px;color:var(--ct,#b3261e)">Photo storage not reachable: '+esc(c.error)+'</div>':'')+
+      slotsHtml(oid,c)+
+      '<div style="font-size:10px;margin-top:4px;color:'+(miss.length?'var(--ct,#b3261e)':'var(--st,#1b7a3d)')+'">'+(miss.length?'Booking is blocked until: '+esc(miss.join(', ')):'Ready to book ✓')+'</div>';
+    wireSlots(box,oid,currentAwb,renderDispatchBox);
+  }
+  function guardBooking(){
+    const host=$('szm-box'); if(!host||host.__szevGuard) return; host.__szevGuard=true;
+    host.addEventListener('click',e=>{
+      const btn=e.target.closest&&e.target.closest('#szm-book-btn'); if(!btn) return;
+      const p=packedRec(); if(!p) return;
+      const miss=missingBeforeBooking(evCache[p.orderId]);
+      if(miss.length){ e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); toastMsg('Add the dispute evidence first — missing: '+miss.join(', ')); }
+    },true);
+  }
+
+  // ── hooks ───────────────────────────────────────────────────────────
+  function wrap(name,make){
+    const orig=window[name];
+    if(typeof orig!=='function'||orig.__szevWrapped) return;
+    const w=make(orig); w.__szevWrapped=true; window[name]=w;
+  }
+  function init(){
+    wrap('loadDispatchOrder',orig=>function(){
+      const r=orig.apply(this,arguments);
+      try{ if(!NO_ROLES.includes(role())&&$('szm-box')){ guardBooking(); renderDispatchBox(); } }catch(e){ console.warn('Evidence box:',e); }
+      return r;
+    });
+    wrap('confirmCourierDispatch',orig=>async function(){
+      try{
+        const courier=(($('disp-courier')||{}).value||'');
+        if(/^shipmozo/i.test(courier)){
+          const p=packedRec();
+          if(p){
+            const c=await fetchEvidence(p.orderId);
+            if(!c.error&&!(c.kinds.label_awb||[]).length){
+              toastMsg('Take the photo of the parcel with the label and AWB visible first (Dispute evidence box) — Shipmozo needs it to fight weight charges');
+              try{ renderDispatchBox(); }catch(e){}
+              return;
+            }
+          }
+        }
+      }catch(e){ console.warn('Evidence gate:',e); }
+      return orig.apply(this,arguments);
+    });
+    // Log exactly what was sent to Shipmozo with every booking
+    wrap('logOrderEvent',orig=>function(orderId,type,actor,detail){
+      if(type==='shipmozo_booked'){
+        try{
+          const kg=parseFloat(($('disp-weight')||{}).value)||0;
+          const sent={weight_kg:kg,weight_g:Math.round(kg*1000),l:parseFloat(($('szm-l')||{}).value)||0,w:parseFloat(($('szm-w')||{}).value)||0,h:parseFloat(($('szm-h')||{}).value)||0};
+          const p=packedRec(); const packed=p?{l:p.boxL,w:p.boxW,h:p.boxH,actual:p.actualWeight,vol:p.volWeight,chargeable:p.chargeableWeight,packer:p.packer||null,packedAt:p.packEndTs||p.ts||null}:null;
+          detail=Object.assign({},detail||{},{sent,packed,changedFromPacked:!!(packed&&(packed.l!=sent.l||packed.w!=sent.w||packed.h!=sent.h||(packed.chargeable&&Math.abs(packed.chargeable-kg)>0.005)))});
+        }catch(e){}
+      }
+      return orig.call(this,orderId,type,actor,detail);
+    });
+  }
+
+  // ═════════════ Disputes panel ═════════════
+  let overlay=null;
+  function ensureOverlay(){
+    if(overlay) return overlay;
+    overlay=document.createElement('div'); overlay.id='szd-overlay';
+    overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9998;display:none;overflow:auto;padding:16px';
+    overlay.innerHTML='<div id="szd-panel" style="background:#fff;color:#222;max-width:900px;margin:0 auto;border-radius:10px;padding:14px 16px;font-size:12px"></div>';
+    overlay.addEventListener('click',e=>{ if(e.target===overlay) closePanel(); });
+    document.body.appendChild(overlay); return overlay;
+  }
+  function closePanel(){ if(overlay) overlay.style.display='none'; }
+  function panel(){ ensureOverlay(); overlay.style.display='block'; return $('szd-panel'); }
+  const css='padding:5px 6px;border-bottom:0.5px solid #ddd;text-align:left;vertical-align:top';
+
+  function deadlineOf(appliedOn){ const d=new Date(appliedOn+'T00:00:00'); d.setDate(d.getDate()+WINDOW_DAYS); d.setHours(23,59,59,0); return d; }
+  function daysLeft(appliedOn){ return Math.ceil((deadlineOf(appliedOn)-new Date())/86400000); }
+  function todayStr(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+
+  async function loadShipmozoEvents(){
+    const r=await supa.from('order_events').select('order_id,event_type,detail,created_at,actor').in('event_type',['shipmozo_booked','shipmozo_cancelled','shipmozo_discrepancy','shipmozo_dispute_raised','shipmozo_discrepancy_accepted']).order('created_at',{ascending:true}).limit(1000);
+    return r.data||[];
+  }
+  function analyse(evs){
+    const book={}; const disc={}; // by orderId / awb
+    evs.forEach(e=>{
+      const d=dj(e.detail);
+      if(e.event_type==='shipmozo_booked') book[e.order_id]=Object.assign({orderId:e.order_id,at:e.created_at,actor:e.actor},d);
+      else if(e.event_type==='shipmozo_cancelled') delete book[e.order_id];
+      else if(e.event_type==='shipmozo_discrepancy') disc[d.awb]=Object.assign({orderId:e.order_id,loggedAt:e.created_at,status:'open'},d);
+      else if(e.event_type==='shipmozo_dispute_raised'&&disc[d.awb]){ disc[d.awb].status='raised'; disc[d.awb].ticket=d.ticket; }
+      else if(e.event_type==='shipmozo_discrepancy_accepted'&&disc[d.awb]) disc[d.awb].status='accepted';
+    });
+    return {book,disc};
+  }
+
+  async function openMain(){
+    const P=panel(); P.innerHTML='<div style="padding:20px;text-align:center">Loading…</div>';
+    let evs; try{ evs=await loadShipmozoEvents(); }catch(e){ P.innerHTML='<div style="color:#b3261e">Could not load: '+esc(e.message||e)+'</div>'; return; }
+    const {book,disc}=analyse(evs);
+    const bookings=Object.values(book).sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,40);
+    const ev={};
+    if(bookings.length){
+      try{ const r=await supa.from('evidence_photos').select('order_id,kind').in('order_id',bookings.map(b=>b.orderId)); (r.data||[]).forEach(x=>{ (ev[x.order_id]=ev[x.order_id]||{})[x.kind]=1; }); }catch(e){}
+    }
+    const open=Object.values(disc).filter(d=>d.status==='open').sort((a,b)=>deadlineOf(a.appliedOn)-deadlineOf(b.appliedOn));
+    const done=Object.values(disc).filter(d=>d.status!=='open').sort((a,b)=>String(b.loggedAt).localeCompare(String(a.loggedAt))).slice(0,10);
+    const dl=n=>n<0?'<b style="color:#b3261e">EXPIRED</b>':'<b style="color:'+(n<=2?'#b3261e':'#1b7a3d')+'">'+n+' day'+(n==1?'':'s')+' left</b>';
+    P.innerHTML=
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-size:15px;font-weight:700"><i class="ti ti-scale"></i> Shipmozo weight &amp; size disputes</div><button type="button" class="btn-sm" id="szd-close">Close</button></div>'+
+      '<div style="font-size:11px;color:#555;margin-bottom:10px">Shipmozo only refunds a weight charge if it is disputed from their panel <b>within '+WINDOW_DAYS+' days</b> of the charge, with the label/AWB photo, tape-measure photos (L, B, H) and the dead-weight photo. After that it is auto-approved.</div>'+
+      '<div style="font-weight:600;margin:6px 0">Charges waiting for a dispute decision ('+open.length+')</div>'+
+      (open.length?'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="background:#f3f3f3"><th style="'+css+'">AWB / order</th><th style="'+css+'">Billed vs ours</th><th style="'+css+'">Extra</th><th style="'+css+'">Deadline</th><th style="'+css+'">Action</th></tr>'+
+        open.map(d=>{ const b=book[d.orderId]; const ours=b&&b.sent?b.sent.weight_kg:'?'; return '<tr><td style="'+css+'"><b>'+esc(d.awb)+'</b><br>'+esc(d.orderId)+'</td><td style="'+css+'">'+esc(d.billedWeightKg)+' kg vs '+esc(ours)+' kg</td><td style="'+css+'">'+inr(d.extraAmount)+'</td><td style="'+css+'">'+dl(daysLeft(d.appliedOn))+'<br><span style="color:#777">charged '+esc(d.appliedOn)+'</span></td><td style="'+css+'">'+
+          '<button type="button" class="btn-sm" data-pack="'+esc(d.orderId)+'">Dispute pack</button> '+
+          '<input type="text" placeholder="Shipmozo ticket no." data-tk="'+esc(d.awb)+'" style="width:130px;font-size:11px"> '+
+          '<button type="button" class="btn-sm" data-raised="'+esc(d.awb)+'" data-order="'+esc(d.orderId)+'">Mark raised</button> '+
+          '<button type="button" class="btn-sm" data-accept="'+esc(d.awb)+'" data-order="'+esc(d.orderId)+'">Accept charge</button></td></tr>'; }).join('')+'</table></div>':'<div style="color:#777">None logged.</div>')+
+      '<div style="font-weight:600;margin:14px 0 6px">Log an extra weight / size charge from Shipmozo</div>'+
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px;align-items:end">'+
+        '<div><label style="font-size:10px">AWB</label><input type="text" id="szd-awb" list="szd-awbs" placeholder="AWB from Shipmozo"><datalist id="szd-awbs">'+bookings.map(b=>'<option value="'+esc(b.awb)+'">').join('')+'</datalist></div>'+
+        '<div><label style="font-size:10px">Weight billed (kg)</label><input type="number" id="szd-bw" step="0.01" min="0"></div>'+
+        '<div><label style="font-size:10px">Extra amount (₹)</label><input type="number" id="szd-amt" step="0.01" min="0"></div>'+
+        '<div><label style="font-size:10px">Charge applied on</label><input type="date" id="szd-date" value="'+todayStr()+'"></div>'+
+        '<div><button type="button" class="btn-primary" id="szd-log" style="width:100%;justify-content:center">Start 7-day clock</button></div></div>'+
+      '<div id="szd-msg" style="font-size:11px;margin-top:4px"></div>'+
+      '<div style="font-weight:600;margin:14px 0 6px">Open a dispute pack</div>'+
+      '<div style="display:flex;gap:6px"><input type="text" id="szd-find" placeholder="AWB or order number" style="flex:1"><button type="button" class="btn-sm" id="szd-find-btn">Open</button></div>'+
+      '<div style="font-weight:600;margin:14px 0 6px">Recent Shipmozo bookings ('+bookings.length+')</div>'+
+      (bookings.length?'<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr style="background:#f3f3f3"><th style="'+css+'">Booked</th><th style="'+css+'">Order / AWB</th><th style="'+css+'">Courier</th><th style="'+css+'">Sent to Shipmozo</th><th style="'+css+'">Evidence</th><th style="'+css+'"></th></tr>'+
+        bookings.map(b=>{ const k=ev[b.orderId]||{}; const t=TAPE.filter(x=>k[x]).length; const s=b.sent; return '<tr><td style="'+css+'">'+fmtTs(b.at)+'</td><td style="'+css+'">'+esc(b.orderId)+'<br><b>'+esc(b.awb)+'</b></td><td style="'+css+'">'+esc(b.courier||'')+'</td><td style="'+css+'">'+(s?esc(s.weight_kg)+' kg · '+esc(s.l)+'×'+esc(s.w)+'×'+esc(s.h)+' cm':'<span style="color:#777">not recorded</span>')+'</td><td style="'+css+'">tape '+t+'/3 · label '+(k.label_awb?'✓':'✗')+'</td><td style="'+css+'"><button type="button" class="btn-sm" data-pack="'+esc(b.orderId)+'">Pack</button></td></tr>'; }).join('')+'</table></div>':'<div style="color:#777">No Shipmozo bookings yet.</div>')+
+      (done.length?'<div style="font-weight:600;margin:14px 0 6px">Recently decided</div>'+done.map(d=>'<div style="font-size:11px;color:#555">'+esc(d.awb)+' — '+(d.status==='raised'?'dispute raised'+(d.ticket?' (ticket '+esc(d.ticket)+')':''):'accepted')+' · '+inr(d.extraAmount)+'</div>').join(''):'');
+    $('szd-close').onclick=closePanel;
+    P.querySelectorAll('[data-pack]').forEach(b=>b.onclick=()=>openPack(b.getAttribute('data-pack')));
+    $('szd-find-btn').onclick=()=>{ const q=($('szd-find').value||'').trim(); if(!q) return; const hit=Object.values(book).find(b=>b.awb===q||b.orderId===q); if(hit) openPack(hit.orderId); else $('szd-find').value='', toastMsg('No Shipmozo booking found for "'+q+'"'); };
+    P.querySelectorAll('[data-raised]').forEach(b=>b.onclick=async()=>{ const awb=b.getAttribute('data-raised'); const tk=(P.querySelector('[data-tk="'+awb+'"]').value||'').trim(); await logEv(b.getAttribute('data-order'),'shipmozo_dispute_raised',{awb,ticket:tk||null}); toastMsg('Marked as raised','s'); openMain(); });
+    P.querySelectorAll('[data-accept]').forEach(b=>b.onclick=async()=>{ if(!window.confirm('Accept this extra charge? It will not be disputed.')) return; await logEv(b.getAttribute('data-order'),'shipmozo_discrepancy_accepted',{awb:b.getAttribute('data-accept')}); openMain(); });
+    $('szd-log').onclick=async()=>{
+      const awb=($('szd-awb').value||'').trim(), bw=parseFloat($('szd-bw').value), amt=parseFloat($('szd-amt').value), on=$('szd-date').value;
+      const msg=$('szd-msg'); const bad=t=>{ msg.style.color='#b3261e'; msg.textContent=t; };
+      const b=Object.values(book).find(x=>x.awb===awb);
+      if(!awb||!b) return bad('That AWB is not a Shipmozo booking made from this WMS.');
+      if(!(bw>0)||!(amt>=0)||!on) return bad('Enter the billed weight, the extra amount and the date.');
+      if(disc[awb]&&disc[awb].status==='open') return bad('This AWB already has an open charge.');
+      await logEv(b.orderId,'shipmozo_discrepancy',{awb,billedWeightKg:bw,extraAmount:amt,appliedOn:on,deadline:deadlineOf(on).toISOString()});
+      toastMsg('Logged — dispute deadline '+deadlineOf(on).toLocaleDateString('en-IN'),'s'); openMain();
+    };
+  }
+
+  // ── Dispute pack ────────────────────────────────────────────────────
+  async function openPack(orderId){
+    const P=panel(); P.innerHTML='<div style="padding:20px;text-align:center">Building dispute pack…</div>';
+    let evs=[]; try{ evs=(typeof loadOrderEvents==='function')?await loadOrderEvents(orderId):[]; }catch(e){}
+    let booked=null, disc=null, raised=null;
+    evs.forEach(e=>{ const d=dj(e.detail);
+      if(e.event_type==='shipmozo_booked') { booked=Object.assign({at:e.created_at,actor:e.actor},d); disc=null; raised=null; }
+      else if(e.event_type==='shipmozo_cancelled') booked=null;
+      else if(e.event_type==='shipmozo_discrepancy') disc=Object.assign({},d);
+      else if(e.event_type==='shipmozo_dispute_raised') raised=d;
+    });
+    let hist=null; try{ const h=await supa.from('history').select('id,type,box_l,box_w,box_h,actual_weight,vol_weight,chargeable_weight,dispatch_weight,packer,pack_end_ts,ts,awb,dispatched_at').eq('order_id',orderId).in('type',['packed','dispatched']); hist=h.data||[]; }catch(e){ hist=[]; }
+    const packed=hist.find(h=>h.type==='packed')||hist[0]||{};
+    const photos=await fetchPhotos(orderId);
+    const got=k=>photos.filter(p=>p.kind===k);
+    const L=packed.box_l, W=packed.box_w, H=packed.box_h;
+    const sent=booked&&booked.sent;
+    const vol=(sent&&sent.l&&sent.w&&sent.h)?+((sent.l*sent.w*sent.h)/5000).toFixed(2):(L&&W&&H?+((L*W*H)/5000).toFixed(2):null);
+    const awb=booked?booked.awb:(packed.awb||'');
+    const check=[['Parcel with label & AWB visible',got('label_awb').length>0],['Tape measuring length',got('tape_length').length>0],['Tape measuring breadth',got('tape_breadth').length>0],['Tape measuring height',got('tape_height').length>0],['Dead weight on weighing scale',got('scale').length>0]];
+    const allOk=check.every(c=>c[1]);
+    const row=(a,b)=>'<tr><td style="'+css+';width:200px;color:#555">'+a+'</td><td style="'+css+'">'+b+'</td></tr>';
+    const when=photos.filter(p=>p.kind!=='scale').map(p=>p.taken_at).sort();
+    const summary=
+      'Weight dispute — AWB '+awb+' / Order '+orderId+'\n'+
+      'Courier: '+(booked&&booked.courier||'—')+' · Shipmozo order: '+(booked&&booked.shipmozoOrderId||'—')+' · Booked: '+fmtTs(booked&&booked.at)+'\n'+
+      'Declared to Shipmozo: '+(sent?sent.weight_kg+' kg, '+sent.l+' × '+sent.w+' × '+sent.h+' cm':'—')+(vol!=null?' (volumetric '+vol+' kg at ÷5000)':'')+'\n'+
+      (disc?'Billed: '+disc.billedWeightKg+' kg — extra charge '+inr(disc.extraAmount)+' applied '+disc.appliedOn+'\n':'')+
+      'Evidence attached: parcel photo with label & AWB'+(got('label_awb')[0]?' ('+fmtTs(got('label_awb')[0].taken_at)+')':' (MISSING)')+'; tape-measure photos for length, breadth and height'+(TAPE.every(k=>got(k).length)?'':' (INCOMPLETE)')+'; dead weight on weighing scale'+(got('scale')[0]?' ('+fmtTs(got('scale')[0].taken_at)+', packed by '+(got('scale')[0].actor||'—')+')':' (MISSING)')+'.\n'+
+      'Request: please re-check and revert the charged weight to '+(sent?sent.weight_kg+' kg':'the declared weight')+' and refund the extra charge'+(disc?' of '+inr(disc.extraAmount):'')+'.';
+    const dlTxt=disc?(function(){ const n=daysLeft(disc.appliedOn); return n<0?'<b style="color:#b3261e">Dispute window EXPIRED</b>':'<b style="color:'+(n<=2?'#b3261e':'#1b7a3d')+'">'+n+' day(s) left to dispute</b> (charged '+esc(disc.appliedOn)+')'; })():'<span style="color:#777">No extra charge logged for this AWB</span>';
+    P.innerHTML=
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><div style="font-size:15px;font-weight:700"><i class="ti ti-folder-check"></i> Dispute pack — '+esc(orderId)+'</div><div><button type="button" class="btn-sm" id="szp-back">← Disputes</button> <button type="button" class="btn-sm" id="szd-close">Close</button></div></div>'+
+      (booked?'':'<div style="background:#fff4e5;padding:6px 8px;border-radius:6px;margin-bottom:8px">No Shipmozo booking is recorded for this order — only the packing data below is available.</div>')+
+      '<div style="margin-bottom:8px">'+dlTxt+(raised?' · dispute raised'+(raised.ticket?' (ticket '+esc(raised.ticket)+')':''):'')+'</div>'+
+      '<div style="padding:6px 8px;border-radius:6px;margin-bottom:8px;background:'+(allOk?'#e8f5e9':'#fdecea')+'">'+(allOk?'<b>All 3 images Shipmozo asks for are on file ✓</b>':'<b>Missing evidence — Shipmozo may reject the dispute.</b> You can add photos below; they will be stamped with today\'s real time.')+
+        '<div style="margin-top:4px">'+check.map(c=>'<span style="display:inline-block;margin-right:12px">'+(c[1]?'✓':'✗')+' '+esc(c[0])+'</span>').join('')+'</div></div>'+
+      '<table style="width:100%;border-collapse:collapse">'+
+        row('AWB / courier','<b>'+esc(awb||'—')+'</b> · '+esc(booked&&booked.courier||'—'))+
+        row('Quoted freight',booked&&booked.charge!=null?inr(booked.charge)+' (incl. GST)':'—')+
+        row('Packed by / when',esc(packed.packer||'—')+' · '+fmtTs(packed.pack_end_ts||packed.ts))+
+        row('Packed: box &amp; dead weight',(L?esc(L)+' × '+esc(W)+' × '+esc(H)+' cm':'—')+' · actual '+(packed.actual_weight!=null?esc(packed.actual_weight)+' kg':'—')+' · volumetric '+(packed.vol_weight!=null?esc(packed.vol_weight)+' kg':'—'))+
+        row('Sent to Shipmozo',sent?esc(sent.weight_kg)+' kg ('+esc(sent.weight_g)+' g) · '+esc(sent.l)+' × '+esc(sent.w)+' × '+esc(sent.h)+' cm'+(vol!=null?' · volumetric '+vol+' kg (÷5000)':'')+(booked.changedFromPacked?' <b style="color:#b3261e">· differs from packed figures</b>':''):'<span style="color:#777">not recorded (booked before this feature)</span>')+
+        (disc?row('Courier billed',esc(disc.billedWeightKg)+' kg · extra '+inr(disc.extraAmount)):'')+
+      '</table>'+
+      '<div style="font-weight:600;margin:12px 0 6px">Photos</div>'+
+      '<div id="szp-photos" style="display:flex;flex-wrap:wrap;gap:8px">'+(photos.length?photos.map((p,i)=>'<figure style="margin:0;width:150px"><img data-big="'+i+'" src="'+p.photo+'" style="width:150px;height:110px;object-fit:cover;border-radius:6px;border:0.5px solid #ccc;cursor:zoom-in"><figcaption style="font-size:10px;color:#555">'+esc(LABEL[p.kind]||p.kind)+'<br>'+fmtTs(p.taken_at)+'<br>'+esc(p.actor||'')+'</figcaption></figure>').join(''):'<span style="color:#777">No photos on file.</span>')+'</div>'+
+      '<div style="font-weight:600;margin:12px 0 4px">Add missing photos</div><div id="szp-slots"></div>'+
+      '<div style="font-weight:600;margin:12px 0 4px">Summary to paste into the Shipmozo dispute</div>'+
+      '<textarea id="szp-sum" readonly rows="8" style="width:100%;font-size:11px">'+esc(summary)+'</textarea>'+
+      '<div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap"><button type="button" class="btn-primary" id="szp-copy"><i class="ti ti-copy"></i>Copy summary</button><button type="button" class="btn-sm" id="szp-dl"><i class="ti ti-download"></i>Download all photos</button></div>';
+    $('szd-close').onclick=closePanel; $('szp-back').onclick=openMain;
+    const slots=$('szp-slots'); const c=evCache[orderId]||{kinds:{},scale:got('scale').length>0};
+    slots.innerHTML=slotsHtml(orderId,c); wireSlots(slots,orderId,()=>awb||null,()=>openPack(orderId)); fetchEvidence(orderId).then(cc=>{ slots.innerHTML=slotsHtml(orderId,cc); wireSlots(slots,orderId,()=>awb||null,()=>openPack(orderId)); });
+    P.querySelectorAll('[data-big]').forEach(im=>im.onclick=()=>{ const w=window.open(); if(w){ w.document.write('<img src="'+photos[+im.getAttribute('data-big')].photo+'" style="max-width:100%">'); } });
+    $('szp-copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(summary); toastMsg('Summary copied','s'); }catch(e){ $('szp-sum').select(); document.execCommand&&document.execCommand('copy'); toastMsg('Summary selected — press Ctrl+C','s'); } };
+    $('szp-dl').onclick=()=>{ if(!photos.length) return toastMsg('No photos to download'); photos.forEach((p,i)=>setTimeout(()=>{ const a=document.createElement('a'); a.href=p.photo; a.download=(awb||orderId)+'_'+p.kind+'_'+(i+1)+'.jpg'; document.body.appendChild(a); a.click(); a.remove(); },i*400)); };
+  }
+
+  // floating entry button (only for logged-in staff roles)
+  function ensureFab(){
+    let ok=false; try{ ok=!!currentProfile&&!NO_ROLES.includes(role()); }catch(e){}
+    let f=$('szd-fab');
+    if(!ok){ if(f) f.remove(); return; }
+    if(f) return;
+    f=document.createElement('button'); f.type='button'; f.id='szd-fab';
+    f.innerHTML='<i class="ti ti-scale"></i> Shipmozo disputes';
+    f.style.cssText='position:fixed;right:12px;bottom:72px;z-index:9990;background:#1f2937;color:#fff;border:none;border-radius:20px;padding:8px 12px;font-size:11px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+    f.onclick=openMain; document.body.appendChild(f);
+  }
+
+  window.__szEvidence={fetchEvidence,saveEvidence,openMain,openPack,missingBeforeBooking,daysLeft,deadlineOf};
+  function start(){ init(); setInterval(ensureFab,3000); ensureFab(); }
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
+})();
