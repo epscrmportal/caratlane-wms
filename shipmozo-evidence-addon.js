@@ -24,7 +24,7 @@
   const WINDOW_DAYS=7;
   const NO_ROLES=['viewer','packaging_viewer'];
   const TAPE=['tape_length','tape_breadth','tape_height'];
-  const LABEL={tape_length:'Tape on LENGTH',tape_breadth:'Tape on BREADTH',tape_height:'Tape on HEIGHT',label_awb:'Parcel with label & AWB visible',parcel_sealed:'Sealed parcel (optional)',scale:'Dead weight on scale'};
+  const LABEL={tape_length:'Tape on LENGTH',tape_breadth:'Tape on BREADTH',tape_height:'Tape on HEIGHT',label_awb:'Parcel with label & AWB visible',parcel_sealed:'Sealed parcel (optional)',scale:'Dead weight on scale',scale_late:'Dead weight on scale (added at dispatch)'};
   const evCache={};   // orderId -> {kinds:{kind:[rows]}, scale:bool, loaded:true}
 
   function $(id){ return document.getElementById(id); }
@@ -48,9 +48,9 @@
     }catch(e){ out.error=(e&&e.message)||'could not load'; }
     try{
       const h=await supa.from('history').select('id').eq('order_id',orderId).not('weight_photo','is',null).limit(1);
-      out.scale=!!(h.data&&h.data.length);
+      out.scaleHist=!!(h.data&&h.data.length);
     }catch(e){}
-    evCache[orderId]=out; return out;
+    out.scale=!!(out.scaleHist||(out.kinds.scale_late||[]).length); evCache[orderId]=out; return out;
   }
   async function saveEvidence(orderId,awb,kind,file){
     if(!file||!file.type||file.type.indexOf('image/')!==0){ toastMsg('Please choose an image'); return false; }
@@ -94,7 +94,8 @@
   }
   function slotsHtml(orderId,c){
     const scaleOk=c&&c.scale;
-    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px"><span style="width:16px;text-align:center;color:'+(scaleOk?'var(--st,#1b7a3d)':'var(--ct,#b3261e)')+'">'+(scaleOk?'✓':'✗')+'</span><span style="flex:1">'+esc(LABEL.scale)+' <span style="color:var(--t2)">(taken at packing)</span></span></div>'+
+    return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px"><span style="width:16px;text-align:center;color:'+(scaleOk?'var(--st,#1b7a3d)':'var(--ct,#b3261e)')+'">'+(scaleOk?'✓':'✗')+'</span><span style="flex:1">'+esc(LABEL.scale)+' <span style="color:var(--t2)">('+((c&&c.scaleHist)?'taken at packing':'not taken at packing — add it below')+')</span></span></div>'+
+      ((c&&c.scaleHist)?'':slotRow(orderId,'scale_late',c,true))+
       TAPE.map(k=>slotRow(orderId,k,c,true)).join('')+
       slotRow(orderId,'label_awb',c,true)+
       slotRow(orderId,'parcel_sealed',c,false);
@@ -172,6 +173,24 @@
           }
         }
       }catch(e){ console.warn('Evidence gate:',e); }
+      return orig.apply(this,arguments);
+    });
+    // Dispatch by AWB-sticker scan skips the Confirm button — gate it too
+    wrap('handleAwbStickerScan',orig=>async function(barcode){
+      try{
+        const pend=(typeof _awbPendingOrder!=='undefined')?_awbPendingOrder:null;
+        if(pend&&pend.orderId&&!NO_ROLES.includes(role())){
+          const r=await supa.from('order_events').select('event_type,created_at').eq('order_id',pend.orderId).in('event_type',['shipmozo_booked','shipmozo_cancelled']).order('created_at',{ascending:true});
+          const evs=r.data||[]; const last=evs.length?evs[evs.length-1].event_type:null;
+          if(last==='shipmozo_booked'){
+            const c=await fetchEvidence(pend.orderId);
+            if(!c.error){
+              const miss=missingBeforeBooking(c); if(!(c.kinds.label_awb||[]).length) miss.push(LABEL.label_awb+' photo');
+              if(miss.length){ toastMsg('Order '+pend.orderId+' is a Shipmozo parcel — dispute evidence missing: '+miss.join(', ')+'. Add it on the Dispatch page (select this order), then scan the AWB again.'); return; }
+            }
+          }
+        }
+      }catch(e){ console.warn('Evidence gate (scan):',e); }
       return orig.apply(this,arguments);
     });
     // Log exactly what was sent to Shipmozo with every booking
@@ -291,11 +310,12 @@
     const packed=hist.find(h=>h.type==='packed')||hist[0]||{};
     const photos=await fetchPhotos(orderId);
     const got=k=>photos.filter(p=>p.kind===k);
+    const scaleP=got('scale')[0]||got('scale_late')[0];
     const L=packed.box_l, W=packed.box_w, H=packed.box_h;
     const sent=booked&&booked.sent;
     const vol=(sent&&sent.l&&sent.w&&sent.h)?+((sent.l*sent.w*sent.h)/5000).toFixed(2):(L&&W&&H?+((L*W*H)/5000).toFixed(2):null);
     const awb=booked?booked.awb:(packed.awb||'');
-    const check=[['Parcel with label & AWB visible',got('label_awb').length>0],['Tape measuring length',got('tape_length').length>0],['Tape measuring breadth',got('tape_breadth').length>0],['Tape measuring height',got('tape_height').length>0],['Dead weight on weighing scale',got('scale').length>0]];
+    const check=[['Parcel with label & AWB visible',got('label_awb').length>0],['Tape measuring length',got('tape_length').length>0],['Tape measuring breadth',got('tape_breadth').length>0],['Tape measuring height',got('tape_height').length>0],['Dead weight on weighing scale',!!scaleP]];
     const allOk=check.every(c=>c[1]);
     const row=(a,b)=>'<tr><td style="'+css+';width:200px;color:#555">'+a+'</td><td style="'+css+'">'+b+'</td></tr>';
     const when=photos.filter(p=>p.kind!=='scale').map(p=>p.taken_at).sort();
@@ -304,7 +324,7 @@
       'Courier: '+(booked&&booked.courier||'—')+' · Shipmozo order: '+(booked&&booked.shipmozoOrderId||'—')+' · Booked: '+fmtTs(booked&&booked.at)+'\n'+
       'Declared to Shipmozo: '+(sent?sent.weight_kg+' kg, '+sent.l+' × '+sent.w+' × '+sent.h+' cm':'—')+(vol!=null?' (volumetric '+vol+' kg at ÷5000)':'')+'\n'+
       (disc?'Billed: '+disc.billedWeightKg+' kg — extra charge '+inr(disc.extraAmount)+' applied '+disc.appliedOn+'\n':'')+
-      'Evidence attached: parcel photo with label & AWB'+(got('label_awb')[0]?' ('+fmtTs(got('label_awb')[0].taken_at)+')':' (MISSING)')+'; tape-measure photos for length, breadth and height'+(TAPE.every(k=>got(k).length)?'':' (INCOMPLETE)')+'; dead weight on weighing scale'+(got('scale')[0]?' ('+fmtTs(got('scale')[0].taken_at)+', packed by '+(got('scale')[0].actor||'—')+')':' (MISSING)')+'.\n'+
+      'Evidence attached: parcel photo with label & AWB'+(got('label_awb')[0]?' ('+fmtTs(got('label_awb')[0].taken_at)+')':' (MISSING)')+'; tape-measure photos for length, breadth and height'+(TAPE.every(k=>got(k).length)?'':' (INCOMPLETE)')+'; dead weight on weighing scale'+(scaleP?' ('+fmtTs(scaleP.taken_at)+', packed by '+(scaleP.actor||'—')+')':' (MISSING)')+'.\n'+
       'Request: please re-check and revert the charged weight to '+(sent?sent.weight_kg+' kg':'the declared weight')+' and refund the extra charge'+(disc?' of '+inr(disc.extraAmount):'')+'.';
     const dlTxt=disc?(function(){ const n=daysLeft(disc.appliedOn); return n<0?'<b style="color:#b3261e">Dispute window EXPIRED</b>':'<b style="color:'+(n<=2?'#b3261e':'#1b7a3d')+'">'+n+' day(s) left to dispute</b> (charged '+esc(disc.appliedOn)+')'; })():'<span style="color:#777">No extra charge logged for this AWB</span>';
     P.innerHTML=
