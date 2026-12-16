@@ -27,6 +27,23 @@
   const LABEL={tape_length:'Tape on LENGTH',tape_breadth:'Tape on BREADTH',tape_height:'Tape on HEIGHT',label_awb:'Parcel with label & AWB visible',parcel_sealed:'Sealed parcel (optional)',scale:'Dead weight on scale',scale_late:'Dead weight on scale (added at dispatch)'};
   const evCache={};   // orderId -> {kinds:{kind:[rows]}, scale:bool, loaded:true}
 
+  const bookedLocal={};
+  (function(){ if(document.getElementById('szev-style')) return; const st=document.createElement('style'); st.id='szev-style'; st.textContent=[
+    "#szm-rates label{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;gap:8px!important;width:100%!important;box-sizing:border-box!important;background:#fff!important;color:#111!important;border:1px solid #cbd5e1!important;padding:8px 10px!important;margin-bottom:5px!important}",
+    "#szm-rates label *{color:#111!important}",
+    "#szm-rates input[type=radio]{order:-2!important;width:16px!important;height:16px!important;min-width:16px!important;flex:none!important;margin:0!important;padding:0!important;appearance:auto!important;-webkit-appearance:radio!important}",
+    "#szm-rates label>span{flex:1!important;text-align:left!important}",
+    "#szm-rates label>b{flex:none!important;font-size:13px!important}",
+    "#szm-rates label[data-szrank='1']{background:#d1fae5!important;border:2px solid #059669!important}",
+    "#szm-rates label[data-szrank='2']{background:#dbeafe!important;border:2px solid #2563eb!important}",
+    "#szm-rates label[data-szrank='3']{background:#fef3c7!important;border:2px solid #d97706!important}",
+    "#szm-rates label[data-szrank]::before{order:-1;flex:none;font-size:10px;font-weight:700;padding:2px 7px;border-radius:10px;color:#fff!important}",
+    "#szm-rates label[data-szrank='1']::before{content:'CHEAPEST';background:#059669}",
+    "#szm-rates label[data-szrank='2']::before{content:'2nd';background:#2563eb}",
+    "#szm-rates label[data-szrank='3']::before{content:'3rd';background:#d97706}",
+    "#szm-rates label:has(input:checked){outline:3px solid #111!important}",
+    "#szd-panel{--t2:#555;--st:#1b7a3d;--ct:#b3261e;--b:#ccc}"
+  ].join(''); document.head.appendChild(st); })();
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function toastMsg(m,t){ try{ toast(m,t||'w'); }catch(e){ console.warn(m); } }
@@ -50,6 +67,8 @@
       const h=await supa.from('history').select('id').eq('order_id',orderId).not('weight_photo','is',null).limit(1);
       out.scaleHist=!!(h.data&&h.data.length);
     }catch(e){}
+    try{ const e=await supa.from('order_events').select('event_type,created_at').eq('order_id',orderId).in('event_type',['shipmozo_booked','shipmozo_cancelled']).order('created_at',{ascending:true}); const l=(e.data||[]).slice(-1)[0]; out.booked=!!(l&&l.event_type==='shipmozo_booked'); }catch(e){ out.booked=false; }
+    if(orderId in bookedLocal) out.booked=bookedLocal[orderId];
     out.scale=!!(out.scaleHist||(out.kinds.scale_late||[]).length); evCache[orderId]=out; return out;
   }
   async function saveEvidence(orderId,awb,kind,file){
@@ -97,7 +116,7 @@
     return '<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px"><span style="width:16px;text-align:center;color:'+(scaleOk?'var(--st,#1b7a3d)':'var(--ct,#b3261e)')+'">'+(scaleOk?'✓':'✗')+'</span><span style="flex:1">'+esc(LABEL.scale)+' <span style="color:var(--t2)">('+((c&&c.scaleHist)?'taken at packing':'not taken at packing — add it below')+')</span></span></div>'+
       ((c&&c.scaleHist)?'':slotRow(orderId,'scale_late',c,true))+
       TAPE.map(k=>slotRow(orderId,k,c,true)).join('')+
-      slotRow(orderId,'label_awb',c,true)+
+      ((c&&c.booked)?slotRow(orderId,'label_awb',c,true):'<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px;opacity:.75"><span style="width:16px;text-align:center">⏳</span><span style="flex:1">'+esc(LABEL.label_awb)+' <span style="color:var(--t2)">— available after the Shipmozo booking creates the AWB</span></span></div>')+
       slotRow(orderId,'parcel_sealed',c,false);
   }
   function wireSlots(root,orderId,getAwb,after){
@@ -120,7 +139,7 @@
     if(!p){ if(box) box.style.display='none'; return; }
     if(!box){
       box=document.createElement('div'); box.id='szev-box';
-      box.style.cssText='border:0.5px dashed var(--b);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:#fff';
+      box.style.cssText='border:0.5px dashed var(--b);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:rgba(255,255,255,.07)';
       const anchor=$('szm-booked'); host.insertBefore(box,anchor||host.children[1]||null);
     }
     box.style.display='block';
@@ -130,10 +149,10 @@
     if((($('disp-order-select')||{}).value)!==p.id) return;
     const miss=missingBeforeBooking(c);
     box.innerHTML='<div style="font-size:11px;font-weight:600;margin-bottom:2px"><i class="ti ti-shield-check"></i> Dispute evidence <span style="font-weight:400;color:var(--t2)">— Shipmozo needs these to refund a weight / size charge</span></div>'+
-      '<div style="font-size:10px;color:var(--t2);margin-bottom:4px">Measure the sealed parcel with a tape: one photo per side showing the tape and the number. Required before booking. The label &amp; AWB photo is required before Confirm dispatch.</div>'+
+      '<div style="font-size:10px;color:var(--t2);margin-bottom:4px">Only for Shipmozo parcels. Measure the sealed parcel with a tape: one photo per side showing the tape and the number — required before booking. The label &amp; AWB photo can only be taken after booking (the AWB is created then) and is required before the parcel can be marked Left Warehouse / dispatched.</div>'+
       (c.error?'<div style="font-size:10px;color:var(--ct,#b3261e)">Photo storage not reachable: '+esc(c.error)+'</div>':'')+
       slotsHtml(oid,c)+
-      '<div style="font-size:10px;margin-top:4px;color:'+(miss.length?'var(--ct,#b3261e)':'var(--st,#1b7a3d)')+'">'+(miss.length?'Booking is blocked until: '+esc(miss.join(', ')):'Ready to book ✓')+'</div>';
+      '<div style="font-size:11px;margin-top:4px;font-weight:600;color:'+((miss.length||(c.booked&&!(c.kinds.label_awb||[]).length))?'var(--ct,#b3261e)':'var(--st,#1b7a3d)')+'">'+(miss.length?'Booking is blocked until: '+esc(miss.join(', ')):(c.booked?((c.kinds.label_awb||[]).length?'All evidence captured ✓ — you can confirm dispatch':'Booked ✓ — now stick the label on the parcel and take the label &amp; AWB photo. Left Warehouse / dispatch stay blocked until then.'):'Ready to book ✓'))+'</div>';
     wireSlots(box,oid,currentAwb,renderDispatchBox);
   }
   function guardBooking(){
@@ -147,6 +166,39 @@
   }
 
   // ── hooks ───────────────────────────────────────────────────────────
+  // ── Shipmozo rate list: show only slabs that fit this parcel, colour the 3 cheapest ──
+  function slabKg(txt){ const m=/(\d+(?:\.\d+)?)\s*(kgs?|gms?|g)\b/i.exec(txt||''); if(!m) return null; const v=parseFloat(m[1]); return /^k/i.test(m[2])?v:v/1000; }
+  const TIERS=[0.5,1,2,3,5,10,15,20,25,30,50,100];
+  function rankRates(labels){ labels.forEach(l=>l.removeAttribute('data-szrank')); let r=0; labels.filter(l=>l.style.display!=='none').slice(0,3).forEach(l=>l.setAttribute('data-szrank',String(++r))); }
+  function processRates(){
+    const box=$('szm-rates'); if(!box) return;
+    const labels=[].slice.call(box.children).filter(x=>x.tagName==='LABEL');
+    if(!labels.length||box.__szdone===labels[0]) return;
+    box.__szdone=labels[0];
+    const dimsKg=((parseFloat(($('szm-l')||{}).value)||0)*(parseFloat(($('szm-w')||{}).value)||0)*(parseFloat(($('szm-h')||{}).value)||0))/5000;
+    const W=Math.round(Math.max(parseFloat(($('disp-weight')||{}).value)||0,dimsKg)*100)/100;
+    const base=TIERS.find(t=>t>=W-1e-9)||W;
+    let hidden=0;
+    labels.forEach(l=>{ const b=l.querySelector('span b'); const s=slabKg(b?b.textContent:l.textContent); const ok=(s==null)||!(W>0)||(s>=W-1e-9&&s<=base*4+1e-9); l.style.display=ok?'':'none'; if(!ok) hidden++; });
+    if(hidden===labels.length){ labels.forEach(l=>{ l.style.display=''; }); hidden=0; }
+    rankRates(labels);
+    const old=box.querySelector('.szrates-note'); if(old) old.remove();
+    if(hidden){
+      const n=document.createElement('div'); n.className='szrates-note'; n.style.cssText='font-size:11px;margin:2px 0 6px;opacity:.85';
+      n.innerHTML='Showing options that fit '+esc(W)+' kg · '+hidden+' other weight slab'+(hidden>1?'s':'')+' hidden — <a href="#" style="color:inherit;text-decoration:underline">show all</a>';
+      n.querySelector('a').addEventListener('click',e=>{ e.preventDefault(); labels.forEach(l=>{ l.style.display=''; }); rankRates(labels); n.remove(); });
+      box.insertBefore(n,box.firstChild);
+    }
+  }
+  async function shipmozoGateMsg(orderId){
+    try{
+      const c=await fetchEvidence(orderId);
+      if(c.error||!c.booked) return null;
+      const miss=missingBeforeBooking(c);
+      if(!(c.kinds.label_awb||[]).length) miss.push(LABEL.label_awb+' photo');
+      return miss.length?miss:null;
+    }catch(e){ return null; }
+  }
   function wrap(name,make){
     const orig=window[name];
     if(typeof orig!=='function'||orig.__szevWrapped) return;
@@ -173,6 +225,16 @@
           }
         }
       }catch(e){ console.warn('Evidence gate:',e); }
+      return orig.apply(this,arguments);
+    });
+    // Marking a parcel Left Warehouse (Proforma scan) — gate Shipmozo parcels
+    wrap('markLeftWarehouse',orig=>async function(packed){
+      try{
+        if(packed&&packed.orderId&&!NO_ROLES.includes(role())){
+          const miss=await shipmozoGateMsg(packed.orderId);
+          if(miss){ toastMsg('⛔ Cannot mark Left Warehouse — order '+packed.orderId+' is a Shipmozo parcel and is missing: '+miss.join(', ')+'. Open it on the Dispatch page, add the photos, then scan again.'); try{ dispatchScanSound('error'); }catch(e){} return; }
+        }
+      }catch(e){ console.warn('Evidence gate (left warehouse):',e); }
       return orig.apply(this,arguments);
     });
     // Dispatch by AWB-sticker scan skips the Confirm button — gate it too
@@ -203,7 +265,11 @@
           detail=Object.assign({},detail||{},{sent,packed,changedFromPacked:!!(packed&&(packed.l!=sent.l||packed.w!=sent.w||packed.h!=sent.h||(packed.chargeable&&Math.abs(packed.chargeable-kg)>0.005)))});
         }catch(e){}
       }
-      return orig.call(this,orderId,type,actor,detail);
+      if(type==='shipmozo_booked'){ bookedLocal[orderId]=true; delete evCache[orderId]; }
+      if(type==='shipmozo_cancelled'){ bookedLocal[orderId]=false; delete evCache[orderId]; }
+      const rr=orig.call(this,orderId,type,actor,detail);
+      if(type==='shipmozo_booked'||type==='shipmozo_cancelled'){ setTimeout(()=>{ try{ renderDispatchBox(); }catch(e){} },300); }
+      return rr;
     });
   }
 
@@ -368,6 +434,6 @@
   }
 
   window.__szEvidence={fetchEvidence,saveEvidence,openMain,openPack,missingBeforeBooking,daysLeft,deadlineOf};
-  function start(){ init(); setInterval(ensureFab,3000); ensureFab(); }
+  function start(){ init(); setInterval(ensureFab,3000); setInterval(processRates,400); ensureFab(); }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
 })();
