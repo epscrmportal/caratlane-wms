@@ -32,6 +32,7 @@
   (function(){ if(document.getElementById('szev-style')) return; const st=document.createElement('style'); st.id='szev-style'; st.textContent=[
     "#szm-rates label{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;gap:8px!important;width:100%!important;box-sizing:border-box!important;background:#fff!important;color:#111!important;border:1px solid #cbd5e1!important;padding:8px 10px!important;margin-bottom:5px!important}",
     "#szm-rates label *{color:#111!important}",
+    "#szm-rates label.szhide{display:none!important}",
     "#szm-rates input[type=radio]{order:-2!important;width:16px!important;height:16px!important;min-width:16px!important;flex:none!important;margin:0!important;padding:0!important;appearance:auto!important;-webkit-appearance:radio!important}",
     "#szm-rates label>span{flex:1!important;text-align:left!important}",
     "#szm-rates label>b{flex:none!important;font-size:13px!important}",
@@ -171,7 +172,7 @@
   // ── Shipmozo rate list: show only slabs that fit this parcel, colour the 3 cheapest ──
   function slabKg(txt){ const m=/(\d+(?:\.\d+)?)\s*(kgs?|gms?|g)\b/i.exec(txt||''); if(!m) return null; const v=parseFloat(m[1]); return /^k/i.test(m[2])?v:v/1000; }
   const TIERS=[0.5,1,2,3,5,10,15,20,25,30,50,100];
-  function rankRates(labels){ labels.forEach(l=>l.removeAttribute('data-szrank')); let r=0; labels.filter(l=>l.style.display!=='none').slice(0,3).forEach(l=>l.setAttribute('data-szrank',String(++r))); }
+  function rankRates(labels){ labels.forEach(l=>l.removeAttribute('data-szrank')); let r=0; labels.filter(l=>!l.classList.contains('szhide')).slice(0,3).forEach(l=>l.setAttribute('data-szrank',String(++r))); }
   function processRates(){
     const box=$('szm-rates'); if(!box) return;
     const labels=[].slice.call(box.children).filter(x=>x.tagName==='LABEL');
@@ -181,14 +182,14 @@
     const W=Math.round(Math.max(parseFloat(($('disp-weight')||{}).value)||0,dimsKg)*100)/100;
     const base=TIERS.find(t=>t>=W-1e-9)||W;
     let hidden=0;
-    labels.forEach(l=>{ const b=l.querySelector('span b'); const s=slabKg(b?b.textContent:l.textContent); const ok=(s==null)||!(W>0)||(s>=W-1e-9&&s<=base*4+1e-9); l.style.display=ok?'':'none'; if(!ok) hidden++; });
-    if(hidden===labels.length){ labels.forEach(l=>{ l.style.display=''; }); hidden=0; }
+    labels.forEach(l=>{ const b=l.querySelector('span b'); const nm=b?b.textContent:l.textContent; const s=slabKg(nm); const heavy=/heavy|\bmps\b/i.test(nm)&&W<5; const ok=!heavy&&((s==null)||!(W>0)||(s>=W-1e-9&&s<=base*4+1e-9)); l.classList.toggle('szhide',!ok); if(!ok) hidden++; });
+    if(hidden===labels.length){ labels.forEach(l=>l.classList.remove('szhide')); hidden=0; }
     rankRates(labels);
     const old=box.querySelector('.szrates-note'); if(old) old.remove();
     if(hidden){
       const n=document.createElement('div'); n.className='szrates-note'; n.style.cssText='font-size:11px;margin:2px 0 6px;opacity:.85';
       n.innerHTML='Showing options that fit '+esc(W)+' kg · '+hidden+' other weight slab'+(hidden>1?'s':'')+' hidden — <a href="#" style="color:inherit;text-decoration:underline">show all</a>';
-      n.querySelector('a').addEventListener('click',e=>{ e.preventDefault(); labels.forEach(l=>{ l.style.display=''; }); rankRates(labels); n.remove(); });
+      n.querySelector('a').addEventListener('click',e=>{ e.preventDefault(); labels.forEach(l=>l.classList.remove('szhide')); rankRates(labels); n.remove(); });
       box.insertBefore(n,box.firstChild);
     }
   }
