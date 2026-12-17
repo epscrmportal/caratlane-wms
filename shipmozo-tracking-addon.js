@@ -226,3 +226,5 @@
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',start); else start();
   setInterval(wrap,1500);
 })();
+// Load the Shipmozo pickup manifest section on the Dispatch page.
+(function(){var s=document.createElement('script');s.src='shipmozo-manifest-addon.js';document.body.appendChild(s)})();
