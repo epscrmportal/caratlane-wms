@@ -156,9 +156,14 @@
       '<span id="smm-count" style="font-size:11px;color:var(--t2)"></span></div>' +
       '<div id="smm-body" style="overflow-x:auto"></div></div>';
     var log = document.getElementById('disp-dispatch-log');
-    var anchor = log ? (log.closest('.card') || log.parentElement) : null;
-    if (anchor && anchor.parentElement) anchor.parentElement.insertBefore(card, anchor);
-    else page.appendChild(card);
+    // Place the card INSIDE the Dispatch page (never outside it), just above the Dispatched orders list.
+    var anchor = log;
+    while (anchor && anchor.parentElement !== page) anchor = anchor.parentElement;
+    if (anchor) {
+      var prev = anchor.previousElementSibling, n = 0;
+      while (prev && n < 3 && (prev.classList.contains('sep') || prev.classList.contains('stitle') || prev.id === 'dispatch-log-search')) { anchor = prev; prev = prev.previousElementSibling; n++; }
+      page.insertBefore(card, anchor);
+    } else page.appendChild(card);
     document.getElementById('smm-date').value = todayIst();
     document.getElementById('smm-print').onclick = printNow;
     document.getElementById('smm-date').onchange = refresh;
