@@ -141,7 +141,8 @@
 
   function ensure() {
     var page = document.getElementById('page-dispatch');
-    if (!page || document.getElementById(CARD_ID)) return;
+    // Only mount while the Dispatch page is open, and only inside it.
+    if (!page || !page.classList.contains('active') || document.getElementById(CARD_ID)) return;
     var card = document.createElement('div');
     card.id = CARD_ID;
     card.className = 'panel';
@@ -157,8 +158,8 @@
       '<div id="smm-body" style="overflow-x:auto"></div></div>';
     var log = document.getElementById('disp-dispatch-log');
     var anchor = log ? (log.closest('.card') || log.parentElement) : null;
-    if (anchor && anchor.parentElement) anchor.parentElement.insertBefore(card, anchor);
-    else page.appendChild(card);
+    if (anchor && page.contains(anchor) && anchor !== page && anchor.parentElement) anchor.parentElement.insertBefore(card, anchor);
+    else page.insertBefore(card, page.firstChild);
     document.getElementById('smm-date').value = todayIst();
     document.getElementById('smm-print').onclick = printNow;
     document.getElementById('smm-date').onchange = refresh;
@@ -179,5 +180,4 @@
 
   hookNav();
   setTimeout(hookNav, 1500);
-  setTimeout(ensure, 1500);
 })();
