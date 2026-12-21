@@ -14120,7 +14120,8 @@ async function renderDataIntegrityCheck(){
     const relevantOrderIds=[...new Set(packedOrDispatched.map(h=>h.orderId))];
     if(relevantOrderIds.length && supa){
       const [{data:evRows,error:evErr},{data:cutoffRows,error:cutoffErr}]=await Promise.all([
-        supa.from('order_events').select('order_id,event_type').in('order_id',relevantOrderIds).in('event_type',['pack_weight_captured','dispatch_confirmed']),
+        // fetch ALL backup events page by page: a single query is capped at 1000 rows, and there are far more than that, so the check wrongly reported thousands of "missing" backups
+        _fetchAllRows(()=>supa.from('order_events').select('order_id,event_type').in('event_type',['pack_weight_captured','dispatch_confirmed']).order('created_at',{ascending:true}).order('id',{ascending:true})),
         supa.from('order_events').select('created_at').in('event_type',['pack_weight_captured','dispatch_confirmed']).order('created_at',{ascending:true}).limit(1)
       ]);
       if(evErr) throw evErr;
