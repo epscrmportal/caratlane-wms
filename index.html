@@ -8342,6 +8342,11 @@ function detectCourierFromAwb(awb,fallbackCourier){
   const a=(awb||'').trim();
   // Movin AWBs always start with the letter D followed by digits (e.g. D90305095568001)
   if(/^D\d{8,}$/i.test(a)) return 'Movin';
+  // Shipmozo-routed couriers have their own AWB shapes. Without these rules they fell through to the
+  // "Shree Maruti" fallback below and were saved under the wrong courier (status then never tracked).
+  if(/^SF\d/i.test(a)) return 'Shadowfax';
+  if(/^SP(OP|BP)/i.test(a)) return 'Ekart';
+  if(/^1532\d{11}$/.test(a)) return 'XpressBees';
   if(/^\d{14}$/.test(a)) return 'Shree Maruti';
   if(/^\d{6,13}$/.test(a)) return 'Gati';
   return fallbackCourier||_awbScanCourier||'Shree Maruti';
@@ -11938,7 +11943,7 @@ function canonCourier(name){
   if(!raw) return '';
   const k=raw.toLowerCase();
   const known={'gati':'Gati','shree maruti':'Shree Maruti','shreemaruti':'Shree Maruti','eps':'EPS','movin':'Movin',
-    'bluedart':'Blue Dart','blue dart':'Blue Dart','dtdc':'DTDC','delhivery':'Delhivery','porter':'Porter'};
+    'bluedart':'Blue Dart','blue dart':'Blue Dart','dtdc':'DTDC','delhivery':'Delhivery','porter':'Porter','shadowfax':'Shadowfax','ekart':'Ekart','xpressbees':'XpressBees'};
   if(known[k]) return known[k];
   return raw.split(' ').map(w=>w.length<=3&&w===w.toUpperCase()?w:w.charAt(0).toUpperCase()+w.slice(1).toLowerCase()).join(' ');
 }
