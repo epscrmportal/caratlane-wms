@@ -165,6 +165,9 @@
       wire(c,entry); return;
     }
     var n=res.saved?fromSaved(res.saved):normalise(res.tracking);
+    // The courier's headline field can lag behind its scan list (e.g. still "SCHEDULED" after delivery).
+    // Show whichever is further along: the headline or the newest scan.
+    if(n.events&&n.events.length){ var _ev=n.events[0].status; if(!n.current||stageOf(_ev).rank>stageOf(n.current).rank) n.current=_ev; }
     var cur=stageOf(n.current);
     var badge='<span class="sztr-badge" style="background:'+cur.c+'">'+esc(cur.k==='other'?(n.current||'Status unknown'):cur.label)+'</span>';
     var html=head+(n.current?badge:'')+'<button id="sztr-refresh">Refresh</button></div>';
@@ -179,8 +182,6 @@
     } else {
       html+='<div class="sztr-note" style="margin-top:10px">Shipmozo has no scan history for this AWB yet. Updates usually start once the courier picks the parcel up.</div>';
     }
-    var raw=''; if(!res.saved){ try{ raw=JSON.stringify(res.tracking,null,2); }catch(e){} }
-    if(raw) html+='<details><summary>Full Shipmozo reply</summary><pre>'+esc(raw.slice(0,6000))+'</pre></details>';
     c.innerHTML=html; wire(c,entry);
   }
   function wire(c,entry){
