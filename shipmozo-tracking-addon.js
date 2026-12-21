@@ -159,9 +159,9 @@
     c=document.createElement('div'); c.id='sztr-card'; host.insertBefore(c,host.firstChild); return c;
   }
   function renderResult(c, entry, res){
-    var head='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking · Shipmozo</span>';
+    var head='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking</span>';
     if(!res||!res.ok){
-      c.innerHTML=head+'<button id="sztr-refresh">Retry</button></div><div class="sztr-meta">AWB '+esc(entry.awb)+' · '+esc(entry.courierPartner||'')+'</div><div class="sztr-err" style="margin-top:8px">Could not get tracking: '+esc((res&&res.error)||'no reply')+'</div>';
+      c.innerHTML=head+'<button id="sztr-refresh">Retry</button></div><div class="sztr-meta">AWB '+esc(entry.awb)+' · '+esc(entry.courierPartner||'')+'</div><div class="sztr-err" style="margin-top:8px">Could not get tracking: '+esc(String((res&&res.error)||'no reply').replace(/shipmozo/ig,'courier'))+'</div>';
       wire(c,entry); return;
     }
     var n=res.saved?fromSaved(res.saved):normalise(res.tracking);
@@ -180,7 +180,7 @@
       });
       html+='</div>';
     } else {
-      html+='<div class="sztr-note" style="margin-top:10px">Shipmozo has no scan history for this AWB yet. Updates usually start once the courier picks the parcel up.</div>';
+      html+='<div class="sztr-note" style="margin-top:10px">There is no scan history for this AWB yet. Updates usually start once the courier picks the parcel up.</div>';
     }
     c.innerHTML=html; wire(c,entry);
   }
@@ -191,7 +191,7 @@
   function renderOther(c, entry){
     c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking</span></div>'+
       '<div class="sztr-note">Dispatched with <b>'+esc(entry.courierPartner||'another courier')+'</b>, AWB <b>'+esc(entry.awb)+'</b>. '+
-      'This parcel was not booked through Shipmozo, so its status is not fetched automatically — check it on that courier’s own tracking site.</div>';
+      'Live status is not available for this courier here — please check it on the courier’s own tracking site.</div>';
   }
 
   async function after(oid){
@@ -207,11 +207,11 @@
     // so also recognise Shipmozo-routed parcels by their AWB pattern: Shadowfax SF…, Ekart SPOP/SPBP…, XpressBees 1532…
     var szLabel=/^SF\d/i.test(entry.awb)?'Shadowfax':/^SP(OP|BP)/i.test(entry.awb)?'Ekart':/^1532\d/.test(entry.awb)?'XpressBees':'';
     if(!/shipmozo/i.test(String(entry.courierPartner||'')) && !szLabel){ renderOther(c,entry); return; }
-    if(szLabel && !/shipmozo/i.test(String(entry.courierPartner||''))) entry=Object.assign({},entry,{courierPartner:szLabel+' (via Shipmozo)'});
+    if(szLabel && !/shipmozo/i.test(String(entry.courierPartner||''))) entry=Object.assign({},entry,{courierPartner:szLabel});
     var row=await savedRow(entry.awb);
     if(card()!==c) return;
     if(row&&row.checked_at&&(row.status||(row.events&&row.events.length))){ renderResult(c,entry,{ok:true,saved:row}); return; }
-    c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking · Shipmozo</span></div><div class="sztr-note">Getting the latest status from Shipmozo…</div>';
+    c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking</span></div><div class="sztr-note">Getting the latest status…</div>';
     var res=await trackAwb(entry.awb,false);
     if(card()===c) renderResult(c,entry,res);
   }

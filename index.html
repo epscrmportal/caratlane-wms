@@ -6794,15 +6794,25 @@ async function pkScanAdd(sku){
   if(!pkToteId){ toast('Scan a tote bag barcode first — items need to go in the right tote','w'); return; }
   const expected=activeOrder.items.find(it=>it.sku===sku.sku);
   if(!expected){ toast(sku.sku+' is not part of this order','w'); return; }
+  // required qty = every line of this SKU in the order (merged orders can hold the same SKU on several lines)
+  const _eq=activeOrder.items.filter(it=>it.sku===sku.sku).reduce((a,it)=>a+(Number(it.qty)||0),0)||_eq;
   // The shared barcode-scan handler already confirmed confirmedShelf is one
   // of this SKU's valid locations before calling us — use it as the bin,
   // and sum "already picked" across every bin visited so far for this SKU.
   const bin=confirmedShelf?`${confirmedShelf.rack}-${confirmedShelf.shelf}`:`${liveLoc(sku.sku).rack}-${liveLoc(sku.sku).shelf}`;
   const totalAlready=pkItemsList.filter(it=>it.sku===sku.sku).reduce((a,it)=>a+it.qty,0);
-  const remaining=expected.qty-totalAlready;
-  if(remaining<=0){ toast(sku.sku+' already fully picked for this order','w'); return; }
+  // Scans that are still waiting for the server to reserve stock count too — otherwise a quick burst of
+  // scans all pass this check before any of them has been added to the list (4th scan got through on a qty of 3).
+  const _pend=(window._pkPend=window._pkPend||{});
+  const remaining=_eq-totalAlready-(_pend[sku.sku]||0);
+  if(remaining<=0){
+    try{ dispatchScanSound('error'); }catch(e){}
+    toast(`⚠ STOP — only ${_eq} × ${sku.sku} required for this order and ${_eq} already scanned. This extra scan was NOT added. Do not pick it.`,'w');
+    return;
+  }
   const picker=activeOrder.assignedPicker||currentProfile?.full_name||'Unassigned';
-  const res=await reserveStock(sku.sku,1,pkSessionId,activeOrder.id,picker);
+  _pend[sku.sku]=(_pend[sku.sku]||0)+1;
+  let res; try{ res=await reserveStock(sku.sku,1,pkSessionId,activeOrder.id,picker); } finally { _pend[sku.sku]=Math.max(0,(_pend[sku.sku]||1)-1); }
   if(!res.success){
     toast(res.reason==='network_error'?'Could not reach server to reserve stock — try again':`Insufficient stock: ${sku.sku} has only ${res.available} units available`,'w');
     return;
@@ -6815,8 +6825,8 @@ async function pkScanAdd(sku){
   renderPkChecklist();
   advancePkSkuSelect();
   logOrderEvent(activeOrder.id,'item_scanned',picker,{sku:sku.sku,qty:1,manual:false});
-  logAudit('ITEM_SCANNED','orders',activeOrder.id,null,{orderId:activeOrder.id,sku:sku.sku,rack:confirmedShelf?.rack,shelf:confirmedShelf?.shelf,bin,qtyThisScan:1,totalPickedSoFar:expected.qty-remaining+1,expectedQty:expected.qty,picker,stage:'pick'});
-  toast(`Scanned ${sku.sku} · ${expected.qty-remaining+1}/${expected.qty} picked — ${res.available} left for other pickers`,'s');
+  logAudit('ITEM_SCANNED','orders',activeOrder.id,null,{orderId:activeOrder.id,sku:sku.sku,rack:confirmedShelf?.rack,shelf:confirmedShelf?.shelf,bin,qtyThisScan:1,totalPickedSoFar:_eq-remaining+1,expectedQty:_eq,picker,stage:'pick'});
+  toast(`Scanned ${sku.sku} · ${_eq-remaining+1}/${_eq} picked — ${res.available} left for other pickers`,'s');
 }
 function renderPkItemsList(){
   const el=document.getElementById('pk-items-list');
@@ -9433,13 +9443,17 @@ async function mobilePickAddScan(sku){
   // Sum picked qty across every bin this SKU has been picked from so far
   // in this session — a split SKU can have multiple item lines here.
   const totalAlready=mobilePickSession.items.filter(i=>i.sku===sku.sku).reduce((a,i)=>a+i.qty,0);
-  if(totalAlready>=expected.qty){
+  // required qty = every line of this SKU in the order; scans still waiting on the server count as well
+  const _eq=mobilePickSession.order.items.filter(it=>it.sku===sku.sku).reduce((a,it)=>a+(Number(it.qty)||0),0)||expected.qty;
+  const _pend=(window._mpPend=window._mpPend||{});
+  if(totalAlready+(_pend[sku.sku]||0)>=_eq){
     mobileScanFeedback(false);
-    toast(sku.sku+' already fully picked for this order','w');
+    toast(`⚠ STOP — only ${_eq} × ${sku.sku} required for this order and ${_eq} already scanned. This extra scan was NOT added. Do not pick it.`,'w');
     return;
   }
   const picker=currentProfile?.full_name||'Mobile picker';
-  let res=await reserveStock(sku.sku,1,mobilePickSession.sessionId,mobilePickSession.orderId,picker);
+  _pend[sku.sku]=(_pend[sku.sku]||0)+1;
+  let res; try{ res=await reserveStock(sku.sku,1,mobilePickSession.sessionId,mobilePickSession.orderId,picker); } finally { _pend[sku.sku]=Math.max(0,(_pend[sku.sku]||1)-1); }
   if(!res.success && res.reason==='network_error'){
     const localAvail=(inv[sku.sku]||{qty:0}).qty-totalAlready;
     if(localAvail>0){
@@ -11657,7 +11671,7 @@ async function lookupOrderStatus(){
     left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'},
     pack_weight_captured:{icon:'ti-scale',bg:'var(--st)',label:'Pack weight recorded'},
     evidence_photo:{icon:'ti-camera',bg:'var(--it)',label:'Packing photo taken'},
-    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Booked on Shipmozo'},
+    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Courier booked'},
     dispatch:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Scanned to dispatch'},
     dispatch_confirmed:{icon:'ti-circle-check',bg:'var(--st)',label:'Dispatch confirmed'}
   };
@@ -11701,7 +11715,7 @@ async function lookupOrderStatus(){
     else if(e.event_type==='item_scanned') sub=`${esc(d.sku||'')}${d.manual?' (manual entry)':' (scanned)'}${d.qty?' × '+d.qty:''}`;
     else if(e.event_type==='pack_item_verified') sub=`${esc(d.sku||'')} verified`;
     else if(e.event_type==='pack_started') sub='Timer started';
-    else if(e.event_type==='shipmozo_booked') sub=[d.courier,d.awb?'AWB '+d.awb:''].filter(Boolean).map(esc).join(' · ');
+    else if(e.event_type==='shipmozo_booked') sub=d.awb?'AWB '+esc(d.awb):'';
     timeline.push({
       sortTs:new Date(e.created_at).getTime(),
       ts:new Date(e.created_at).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}),
@@ -14816,7 +14830,7 @@ function renderTrackingResult(data){
     left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'},
     pack_weight_captured:{icon:'ti-scale',bg:'var(--st)',label:'Pack weight recorded'},
     evidence_photo:{icon:'ti-camera',bg:'var(--it)',label:'Packing photo taken'},
-    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Booked on Shipmozo'},
+    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Courier booked'},
     dispatch:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Scanned to dispatch'},
     dispatch_confirmed:{icon:'ti-circle-check',bg:'var(--st)',label:'Dispatch confirmed'}
   };
@@ -14852,7 +14866,7 @@ function renderTrackingResult(data){
     else if(e.event_type==='item_scanned') sub=`${esc(d.sku||'')}${d.manual?' (manual entry)':' (scanned)'}${d.qty?' × '+d.qty:''}`;
     else if(e.event_type==='pack_item_verified') sub=`${esc(d.sku||'')} verified`;
     else if(e.event_type==='pack_started') sub='Timer started';
-    else if(e.event_type==='shipmozo_booked') sub=[d.courier,d.awb?'AWB '+d.awb:''].filter(Boolean).map(esc).join(' · ');
+    else if(e.event_type==='shipmozo_booked') sub=d.awb?'AWB '+esc(d.awb):'';
     timeline.push({sortTs:e.created_at?new Date(e.created_at).getTime():0,
       ts:e.created_at?new Date(e.created_at).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'',
       iconBg:m.bg, icon:m.icon, title:m.label, sub, meta:e.actor?esc(e.actor):''});
