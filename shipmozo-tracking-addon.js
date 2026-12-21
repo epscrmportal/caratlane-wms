@@ -44,11 +44,11 @@
 
   // ── status words → stage + colour ──────────────────────────────────
   var STAGES=[
-    {k:'delivered',   re:/\bdelivered\b(?!.*(un|not|fail))/i, label:'Delivered', c:'#3fb950', rank:9},
+    {k:'delivered',   re:/(?<!\bnot\s)\bdelivered\b(?!\s*(un|not|fail))/i, label:'Delivered', c:'#3fb950', rank:9},
     {k:'rto',         re:/\brto\b|return(ed)?\s*(to)?\s*(origin|shipper|seller)|returning/i, label:'Returning to origin', c:'#f0883e', rank:8},
     {k:'issue',       re:/undeliver|not\s*deliver|ndr|attempt|failed|refus|rejected|lost|damag|hold|exception|misrout/i, label:'Delivery problem', c:'#f85149', rank:7},
     {k:'ofd',         re:/out\s*for\s*delivery|\bofd\b/i, label:'Out for delivery', c:'#58a6ff', rank:6},
-    {k:'transit',     re:/transit|reached|arrived|departed|dispatch|hub|bagged|inscan|in-scan|outscan|out-scan|forwarded|connected/i, label:'In transit', c:'#d2a8ff', rank:5},
+    {k:'transit',     re:/transit|received|forward|reverse|reached|arrived|departed|dispatch|hub|bagged|inscan|in-scan|outscan|out-scan|forwarded|connected/i, label:'In transit', c:'#d2a8ff', rank:5},
     {k:'picked',      re:/picked|pick\s*up\s*(done|complete)|pickup\s*(done|complete)|collected/i, label:'Picked up', c:'#79c0ff', rank:4},
     {k:'booked',      re:/manifest|book|creat|pending|schedul|awaiting|placed|new|ready|assigned|generated/i, label:'Booked, awaiting pickup', c:'#d9a94b', rank:2}
   ];
@@ -167,7 +167,7 @@
     var n=res.saved?fromSaved(res.saved):normalise(res.tracking);
     // The courier's headline field can lag behind its scan list (e.g. still "SCHEDULED" after delivery).
     // Show whichever is further along: the headline or the newest scan.
-    if(n.events&&n.events.length){ var _ev=n.events[0].status; if(!n.current||stageOf(_ev).rank>stageOf(n.current).rank) n.current=_ev; }
+    if(n.events&&n.events.length){ var _ev=n.events[0].status; for(var _i=0;_i<n.events.length;_i++){ if(stageOf(n.events[_i].status).rank>0){ _ev=n.events[_i].status; break; } } if(!n.current||stageOf(_ev).rank>stageOf(n.current).rank) n.current=_ev; }
     var cur=stageOf(n.current);
     var badge='<span class="sztr-badge" style="background:'+cur.c+'">'+esc(cur.k==='other'?(n.current||'Status unknown'):cur.label)+'</span>';
     var html=head+(n.current?badge:'')+'<button id="sztr-refresh">Refresh</button></div>';

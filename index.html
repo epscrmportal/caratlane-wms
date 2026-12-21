@@ -11601,8 +11601,10 @@ function renderOrderStatusRecent(){
   if(!el)return;
   const seen=new Set();
   const recent=[];
-  for(let i=orders.length-1;i>=0 && recent.length<10;i--){
-    const oid=orders[i].id;
+  // orders[] is loaded newest-first (see loadOrders), so read from the start; sort anyway in case that changes
+  const _byNew=orders.slice().sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
+  for(let i=0;i<_byNew.length && recent.length<10;i++){
+    const oid=_byNew[i].id;
     if(oid && !seen.has(oid)){ seen.add(oid); recent.push(oid); }
   }
   for(let i=history.length-1;i>=0 && recent.length<10;i--){
@@ -11619,9 +11621,22 @@ async function lookupOrderStatus(){
   const oid=document.getElementById('os-order-id').value.trim();
   const el=document.getElementById('os-result');
   if(!oid){ el.innerHTML='<div class="empty">Enter an Order ID to track</div>'; return; }
-  const order=orders.find(o=>o.id.toLowerCase()===oid.toLowerCase());
-  const entries=history.filter(h=>h.orderId && h.orderId.toLowerCase()===oid.toLowerCase());
-  const queueTask=packingQueue.find(t=>t.orderId && t.orderId.toLowerCase()===oid.toLowerCase());
+  let order=orders.find(o=>o.id.toLowerCase()===oid.toLowerCase());
+  // No exact match: orders are often saved as "<number>-VMPRMR0xxxxx" or hold several merged requests, so also
+  // look for the typed text inside the order ID or the order's notes.
+  if(!order && oid.length>=4){
+    const q=oid.toLowerCase();
+    const hits=orders.filter(o=>String(o.id).toLowerCase().includes(q)||String(o.notes||'').toLowerCase().includes(q));
+    if(hits.length===1){ order=hits[0]; }
+    else if(hits.length>1){
+      el.innerHTML='<div class="empty">More than one order matches "'+esc(oid)+'" — pick one:<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;justify-content:center">'+
+        hits.slice(0,12).map(o=>`<button onclick="document.getElementById('os-order-id').value='${esc(o.id)}';lookupOrderStatus()" style="padding:5px 10px;background:var(--s2);border:0.5px solid var(--b);border-radius:14px;cursor:pointer;font-size:11px;color:var(--t);font-family:monospace">${esc(o.id)}</button>`).join('')+'</div></div>';
+      return;
+    }
+  }
+  const lookupId=order?order.id:oid;
+  const entries=history.filter(h=>h.orderId && h.orderId.toLowerCase()===lookupId.toLowerCase());
+  const queueTask=packingQueue.find(t=>t.orderId && t.orderId.toLowerCase()===lookupId.toLowerCase());
   if(!entries.length && !queueTask && !order){
     el.innerHTML=`<div class="empty">No records found for "${esc(oid)}" — check the Order ID and try again</div>`;
     return;
@@ -11631,7 +11646,7 @@ async function lookupOrderStatus(){
   const orderEvents=await loadOrderEvents(realOrderId);
 
   const stageIcon={pick:'ti-scan',packed:'ti-box',dispatched:'ti-truck-delivery',exception:'ti-alert-triangle'};
-  const stageLabel={pick:'Picking complete',packed:'Packing complete',dispatched:'Dispatched',exception:'Exception / QC'};
+  const stageLabel={pick:'Picking complete',packed:'Packing complete',dispatched:'Dispatched',dispatch:'Scanned to dispatch',exception:'Exception / QC'};
   const stageColor={pick:'var(--st)',packed:'var(--gold)',dispatched:'var(--navy)',exception:'var(--dt)'};
   const evMeta={
     tote_scanned:{icon:'ti-package',bg:'#6a1b9a',label:'Tote bag scanned'},
@@ -11639,7 +11654,12 @@ async function lookupOrderStatus(){
     item_scanned:{icon:'ti-barcode',bg:'var(--st)',label:'Item scanned'},
     pack_started:{icon:'ti-player-play',bg:'var(--gold)',label:'Packing started'},
     pack_item_verified:{icon:'ti-check',bg:'var(--st)',label:'Item verified (packing)'},
-    left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'}
+    left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'},
+    pack_weight_captured:{icon:'ti-scale',bg:'var(--st)',label:'Pack weight recorded'},
+    evidence_photo:{icon:'ti-camera',bg:'var(--it)',label:'Packing photo taken'},
+    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Booked on Shipmozo'},
+    dispatch:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Scanned to dispatch'},
+    dispatch_confirmed:{icon:'ti-circle-check',bg:'var(--st)',label:'Dispatch confirmed'}
   };
 
   // One chronologically-sorted timeline built from three sources: the
@@ -11681,6 +11701,7 @@ async function lookupOrderStatus(){
     else if(e.event_type==='item_scanned') sub=`${esc(d.sku||'')}${d.manual?' (manual entry)':' (scanned)'}${d.qty?' × '+d.qty:''}`;
     else if(e.event_type==='pack_item_verified') sub=`${esc(d.sku||'')} verified`;
     else if(e.event_type==='pack_started') sub='Timer started';
+    else if(e.event_type==='shipmozo_booked') sub=[d.courier,d.awb?'AWB '+d.awb:''].filter(Boolean).map(esc).join(' · ');
     timeline.push({
       sortTs:new Date(e.created_at).getTime(),
       ts:new Date(e.created_at).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}),
@@ -14784,7 +14805,7 @@ async function renderTrackingPage(token){
 function renderTrackingResult(data){
   const o=data.order||{}, hist=data.history||[], events=data.events||[];
   const stageIcon={pick:'ti-scan',packed:'ti-box',dispatched:'ti-truck-delivery',exception:'ti-alert-triangle'};
-  const stageLabel={pick:'Picking complete',packed:'Packing complete',dispatched:'Dispatched',exception:'Exception / QC'};
+  const stageLabel={pick:'Picking complete',packed:'Packing complete',dispatched:'Dispatched',dispatch:'Scanned to dispatch',exception:'Exception / QC'};
   const stageColor={pick:'var(--st)',packed:'var(--gold)',dispatched:'var(--navy)',exception:'var(--dt)'};
   const evMeta={
     tote_scanned:{icon:'ti-package',bg:'#6a1b9a',label:'Tote bag scanned'},
@@ -14792,7 +14813,12 @@ function renderTrackingResult(data){
     item_scanned:{icon:'ti-barcode',bg:'var(--st)',label:'Item scanned'},
     pack_started:{icon:'ti-player-play',bg:'var(--gold)',label:'Packing started'},
     pack_item_verified:{icon:'ti-check',bg:'var(--st)',label:'Item verified (packing)'},
-    left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'}
+    left_warehouse:{icon:'ti-door-exit',bg:'var(--it)',label:'Left warehouse — AWB pending'},
+    pack_weight_captured:{icon:'ti-scale',bg:'var(--st)',label:'Pack weight recorded'},
+    evidence_photo:{icon:'ti-camera',bg:'var(--it)',label:'Packing photo taken'},
+    shipmozo_booked:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Booked on Shipmozo'},
+    dispatch:{icon:'ti-truck-delivery',bg:'var(--navy)',label:'Scanned to dispatch'},
+    dispatch_confirmed:{icon:'ti-circle-check',bg:'var(--st)',label:'Dispatch confirmed'}
   };
   const timeline=[];
   timeline.push({sortTs:o.created_at?new Date(o.created_at).getTime():0,
@@ -14826,6 +14852,7 @@ function renderTrackingResult(data){
     else if(e.event_type==='item_scanned') sub=`${esc(d.sku||'')}${d.manual?' (manual entry)':' (scanned)'}${d.qty?' × '+d.qty:''}`;
     else if(e.event_type==='pack_item_verified') sub=`${esc(d.sku||'')} verified`;
     else if(e.event_type==='pack_started') sub='Timer started';
+    else if(e.event_type==='shipmozo_booked') sub=[d.courier,d.awb?'AWB '+d.awb:''].filter(Boolean).map(esc).join(' · ');
     timeline.push({sortTs:e.created_at?new Date(e.created_at).getTime():0,
       ts:e.created_at?new Date(e.created_at).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'',
       iconBg:m.bg, icon:m.icon, title:m.label, sub, meta:e.actor?esc(e.actor):''});
