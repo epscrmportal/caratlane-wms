@@ -202,7 +202,11 @@
     var entry=latestDispatch(realId);
     var c=ensureCard(host);
     if(!entry){ c.innerHTML='<div class="sztr-h"><span class="sztr-title">🚚 Courier tracking</span></div><div class="sztr-note">Not dispatched yet — tracking appears here once the parcel has an AWB.</div>'; return; }
-    if(!/shipmozo/i.test(String(entry.courierPartner||''))){ renderOther(c,entry); return; }
+    // Courier name on the dispatch record is sometimes wrong (e.g. "Shree Maruti" saved for a Shipmozo parcel),
+    // so also recognise Shipmozo-routed parcels by their AWB pattern: Shadowfax SF…, Ekart SPOP/SPBP…, XpressBees 1532…
+    var szLabel=/^SF\d/i.test(entry.awb)?'Shadowfax':/^SP(OP|BP)/i.test(entry.awb)?'Ekart':/^1532\d/.test(entry.awb)?'XpressBees':'';
+    if(!/shipmozo/i.test(String(entry.courierPartner||'')) && !szLabel){ renderOther(c,entry); return; }
+    if(szLabel && !/shipmozo/i.test(String(entry.courierPartner||''))) entry=Object.assign({},entry,{courierPartner:szLabel+' (via Shipmozo)'});
     var row=await savedRow(entry.awb);
     if(card()!==c) return;
     if(row&&row.checked_at&&(row.status||(row.events&&row.events.length))){ renderResult(c,entry,{ok:true,saved:row}); return; }
