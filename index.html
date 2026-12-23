@@ -2464,7 +2464,7 @@ document.addEventListener('click',function(e){
 });
 </script>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="vendor/supabase-js-2.120.0.js"></script><!-- fixed copy: an outside update can never change the login code -->
 <script>
 // ═══ SECURITY — HTML SANITIZER ═══
 function esc(str){
@@ -13814,6 +13814,14 @@ async function loadUserProfile(){
   if(!currentUser) return;
   try {
     const {data,error} = await supa.from('user_profiles').select('*').eq('id',currentUser.id).single();
+    // A login with no WMS profile, or a deactivated one, gets no access at all (the database refuses it too).
+    if((error&&error.code==='PGRST116')||(data&&data.is_active===false)){
+      await supa.auth.signOut(); currentUser=null; currentProfile=null;
+      document.getElementById('auth-screen').style.display='flex';
+      const errEl=document.getElementById('auth-err'); if(errEl) errEl.textContent='This login is not active in the WMS. Ask an admin to activate it.';
+      const btn=document.getElementById('auth-login-btn'); if(btn){ btn.disabled=false; btn.innerHTML='<i class="ti ti-login"></i> Sign In'; }
+      return;
+    }
     if(error||!data){ currentProfile={role:'viewer',full_name:currentUser.email,email:currentUser.email}; return; }
     currentProfile = data;
     // Update last login
@@ -13822,6 +13830,7 @@ async function loadUserProfile(){
 }
 
 async function onAuthSuccess(){
+  if(!currentUser||!currentProfile) return; // refused in loadUserProfile
   // Hide auth screen
   document.getElementById('auth-screen').style.display='none';
   // Show user menu
