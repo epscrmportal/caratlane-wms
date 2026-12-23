@@ -53,7 +53,10 @@
   function me(){ try{ return (currentProfile&&(currentProfile.full_name||currentProfile.email))||'unknown'; }catch(e){ return 'unknown'; } }
   function packedRec(){ const id=($('disp-order-select')||{}).value; try{ return history.find(h=>h.id===id)||null; }catch(e){ return null; } }
   function inr(n){ return '₹'+(Number(n)||0).toLocaleString('en-IN',{maximumFractionDigits:2}); }
-  function fmtTs(t){ if(!t) return '—'; const d=new Date(t); return isNaN(d)?String(t):d.toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  function fmtTs(t){ if(!t) return '—'; let d=new Date(t);
+    // Old WMS records store e.g. "11 Dec, 02:08 pm" with no year — JS reads that as 2001. Assume the current year (previous year if that lands in the future).
+    if(typeof t==='string'&&!/\b(19|20)\d\d\b/.test(t)){ const now=new Date(); d=new Date(t+' '+now.getFullYear()); if(!isNaN(d)&&d.getTime()>now.getTime()+86400000) d=new Date(t+' '+(now.getFullYear()-1)); }
+    return isNaN(d)?String(t):d.toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
   function dj(d){ if(!d) return {}; if(typeof d==='string'){ try{ return JSON.parse(d); }catch(e){ return {}; } } return d; }
   function logEv(orderId,type,detail){ try{ if(typeof logOrderEvent==='function') return logOrderEvent(orderId,type,me(),detail); }catch(e){} }
 
