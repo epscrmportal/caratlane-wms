@@ -24,7 +24,15 @@
     for(var k=0;k<7;k++){ out.push(y*100+m); m--; if(m===0){ m=12; y--; } }
     return out;
   }
+  var FALLBACK_GS_PRICE=995; // UNI-GS-* uniforms billed at 995 on the October and November sheets; not yet in the WMS price list
   function priceMap(){ var p={}; try{ (SKUS||[]).forEach(function(s){ if(s.price!=null) p[s.sku]=Number(s.price); }); }catch(e){} return p; }
+  function priceMapFilled(){ var p=priceMap(); return p; }
+  function withFallback(p,hist){
+    // SKUs of the UNI-GS family that have no WMS price use the 995 from earlier billing sheets
+    var out={}; Object.keys(p).forEach(function(k){ out[k]=p[k]; });
+    out.__gsFallback=0;
+    return new Proxy(out,{get:function(t,k){ if(k in t) return t[k]; if(typeof k==='string'&&/^UNI-GS-/.test(k)){ window.__gsFallbackUsed=window.__gsFallbackUsed||{}; window.__gsFallbackUsed[k]=1; return FALLBACK_GS_PRICE; } return undefined; }});
+  }
   function cityMap(){ return window.STORE_CITIES||{}; }
   function guessCity(name,cities){
     if(cities[name]) return cities[name];
@@ -57,7 +65,7 @@
     // remark saved without an AWB applies to that order's row
     Object.keys(rm).forEach(function(k){ if(/\|$/.test(k)) return; var o=k.split('|')[0]; if(!rm[o+'|']) rm[o+'|']=rm[k]; });
     var gati={}; try{ var sv=await fetch('serviceability.json').then(function(x){ return x.json(); }); gati=sv.gati||{}; }catch(x){}
-    var r=BillingLib.build({history:disp.concat(packed),prices:priceMap(),cities:cities,orderPin:pins,remarks:rm,extraRows:ex,gati:gati,year:y,month:mo});
+    var r=BillingLib.build({history:disp.concat(packed),prices:withFallback(priceMap(),disp.concat(packed)),cities:cities,orderPin:pins,remarks:rm,extraRows:ex,gati:gati,year:y,month:mo});
     r.year=y; r.month=mo; return r;
   }
   function totals(r){ var inv=0,fov=0; r.rows.forEach(function(x){ inv+=x.invoice; if(x.invoice>=5000) fov+=50; }); return {inv:inv,fov:fov}; }
@@ -66,11 +74,13 @@
     var box=$('bill-sheet-out'); if(!box) return;
     var sel=$('bill-sheet-month'); if(!sel||!sel.value){ box.innerHTML='<div style="font-size:11px;color:var(--t2)">No dispatch records yet.</div>'; return; }
     box.innerHTML='<div style="font-size:11px;color:var(--t2)">Reading the dispatch records…</div>';
+    window.__gsFallbackUsed={};
     var r; try{ r=await compute(Number(sel.value)); }catch(e){ box.innerHTML='<div style="font-size:11px;color:var(--danger,#b91c1c)">Could not read the dispatch records: '+esc(e&&e.message||e)+'</div>'; return; }
     var t=totals(r), w=[];
+    var gsUsed=Object.keys(window.__gsFallbackUsed||{}); if(gsUsed.length) w.push('<b>Price assumed:</b> '+gsUsed.length+' UNI-GS SKU(s) are not in the WMS price list, so ₹995 each (the price on your October and November sheets) was used: '+esc(gsUsed.join(', '))+'. Add them under Inventory to make this permanent.');
     if(r.missingPrice.length) w.push(r.missingPrice.length+' SKU(s) have no price in the WMS, so their value shows as 0: '+esc(r.missingPrice.join(', ')));
-    if(r.rowsWithoutPin) w.push(r.rowsWithoutPin+' row(s) have no pincode — fill them in the sheet');
-    if(r.rowsWithoutCity) w.push(r.rowsWithoutCity+' row(s) have an unknown destination city — fill DEST in the sheet');
+    if(r.rowsWithoutPin) w.push(r.rowsWithoutPin+' row(s) have no pincode — fill them in the sheet. Orders: '+esc((r.noPinOrders||[]).slice(0,12).join(', ')));
+    if(r.rowsWithoutCity) w.push(r.rowsWithoutCity+' row(s) have an unknown destination city — fill DEST in the sheet. <details style="display:inline"><summary style="cursor:pointer;display:inline;color:var(--gold)">Show the '+(r.noCityNames||[]).length+' stores</summary>'+esc((r.noCityNames||[]).join(' · '))+'</details>');
     var nr=r.rows.filter(function(x){ return x.remarks; }).length, ne=r.rows.filter(function(x){ return x.extra; }).length; w.push(nr+' row(s) carry remarks (RTO / ODA / re-dispatch)'+(ne?', including '+ne+' saved earlier-month or reconnected rows':'')+'. Andheri office pickups are not on this sheet.');
     box.innerHTML='<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin:6px 0"><span><b>'+r.rows.length+'</b> dispatches</span><span>Invoice total <b>'+fmtINR(t.inv)+'</b></span><span>FOV <b>'+fmtINR(t.fov)+'</b></span></div>'+
       '<ul style="margin:4px 0 8px 16px;padding:0;font-size:11px;color:var(--t2)">'+w.map(function(x){ return '<li>'+x+'</li>'; }).join('')+'</ul>'+
@@ -88,7 +98,7 @@
     var go=$('bill-sheet-go'); if(go){ go.disabled=true; }
     try{
       await loadScript('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js',function(){ return window.ExcelJS; });
-      var buf=await BillingLib.make(window.ExcelJS,r,priceMap());
+      var buf=await BillingLib.make(window.ExcelJS,r,withFallback(priceMap(),null));
       var blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
       var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='CaratLane_'+MN[r.month-1]+'_Dispatch_with_Invoice_Amount.xlsx';
       document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(a.href); },3000);

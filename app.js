@@ -873,7 +873,7 @@ async function rollbackInventory(snapId){
 }
 async function loadInventoryHistory(){
   try {
-    const {data}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').order('created_at',{ascending:false}).limit(20);
+    const {data}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').gte('created_at',new Date(Date.now()-35*864e5).toISOString()).order('created_at',{ascending:false}).limit(1000);
     return data||[];
   } catch(e){ return []; }
 }

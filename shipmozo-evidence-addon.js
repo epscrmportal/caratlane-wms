@@ -286,6 +286,17 @@
     overlay=document.createElement('div'); overlay.id='szd-overlay';
     overlay.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9998;display:none;overflow:auto;padding:16px';
     overlay.innerHTML='<div id="szd-panel" style="background:#fff;color:#222;max-width:900px;margin:0 auto;border-radius:10px;padding:14px 16px;font-size:12px"></div>';
+    if(!document.getElementById('szd-style')){ const st=document.createElement('style'); st.id='szd-style';
+      st.textContent='#szd-panel,#szd-panel div,#szd-panel td,#szd-panel span,#szd-panel label,#szd-panel b,#szd-panel li,#szd-panel p{color:#1f2430}'+
+        '#szd-panel th{background:#eef0f4!important;color:#1f2430!important;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.03em}'+
+        '#szd-panel td{border-bottom:1px solid #e3e6ec!important}#szd-panel tr:nth-child(even) td{background:#f8f9fb!important}'+
+        '#szd-panel input:not([type=checkbox]):not([type=file]),#szd-panel textarea,#szd-panel select{background:#fff!important;color:#1f2430!important;border:1px solid #b9c0cc!important;border-radius:6px;padding:6px 8px}'+
+        '#szd-panel input::placeholder,#szd-panel textarea::placeholder{color:#6b7280!important}'+
+        '#szd-panel .btn-sm{background:#1f2430!important;color:#fff!important;border:0;border-radius:6px;padding:6px 10px}'+
+        '#szd-panel .btn-primary{color:#1f2430!important}'+
+        '#szd-panel a{color:#0b5cad!important}#szd-panel [style*="#b3261e"],#szd-panel [style*="b3261e"]{color:#b3261e!important}'+
+        '#szd-panel [style*="#777"]{color:#555!important}#szd-panel [style*="1b7a3d"]{color:#1b7a3d!important}';
+      document.head.appendChild(st); }
     overlay.addEventListener('click',e=>{ if(e.target===overlay) closePanel(); });
     document.body.appendChild(overlay); return overlay;
   }
@@ -507,8 +518,8 @@
     if(!ok){ if(f) f.remove(); return; }
     if(f) return;
     f=document.createElement('button'); f.type='button'; f.id='szd-fab';
-    f.innerHTML='<i class="ti ti-scale"></i> Shipmozo disputes';
-    f.style.cssText='position:fixed;right:12px;bottom:72px;z-index:9990;background:#1f2937;color:#fff;border:none;border-radius:20px;padding:8px 12px;font-size:11px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)';
+    f.innerHTML='<i class="ti ti-scale"></i>'; f.setAttribute('aria-label','Shipmozo disputes'); f.title='Shipmozo disputes';
+    f.style.cssText='position:fixed;right:14px;bottom:14px;z-index:9990;background:#1f2937;color:#fff;border:none;border-radius:50%;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.35);opacity:.8';
     f.onclick=openMain; document.body.appendChild(f); refreshBadge();
   }
   // red badge on the button: how many extra charges are waiting, and turns red when a deadline is within 2 days
@@ -519,7 +530,7 @@
       const evs=await loadShipmozoEvents(['shipmozo_discrepancy','shipmozo_dispute_raised','shipmozo_discrepancy_accepted'],new Date(Date.now()-45*86400000).toISOString()); // only the last 45 days matter (7-day window)
       const open=Object.values(analyse(evs).disc).filter(d=>d.status==='open'&&daysLeft(d.appliedOn)>=0);
       const urgent=open.some(d=>daysLeft(d.appliedOn)<=2);
-      f.innerHTML='<i class="ti ti-scale"></i> Shipmozo disputes'+(open.length?' <span style="background:'+(urgent?'#dc2626':'#d97706')+';color:#fff;border-radius:9px;padding:1px 7px;margin-left:4px;font-weight:700">'+open.length+'</span>':'');
+      f.innerHTML='<i class="ti ti-scale"></i>'+(open.length?'<span style="position:absolute;top:-4px;right:-4px;background:'+(urgent?'#dc2626':'#d97706')+';color:#fff;border-radius:9px;min-width:18px;height:18px;line-height:18px;text-align:center;font-size:11px;font-weight:700;padding:0 4px">'+open.length+'</span>':''); f.style.opacity=open.length?'1':'.8';
       f.title=open.length?(open.length+' extra charge(s) waiting for a dispute decision'+(urgent?' — a deadline is within 2 days':'')):'No extra charges waiting';
       f.style.outline=urgent?'2px solid #dc2626':'none';
     }catch(e){ /* badge is best-effort */ }

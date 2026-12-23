@@ -45,7 +45,7 @@
     var hist=opts.history||[], prices=opts.prices||{}, cities=opts.cities||{}, orderPin=opts.orderPin||{}, remarkMap=opts.remarks||{}, extra=opts.extraRows||[], svc=opts.gati||{}, y=opts.year, mo=opts.month;
     var packed={};   // order -> last 'dispatched' (packed) record
     hist.forEach(function(h){ if(h.type==='dispatched' && !h.voided){ packed[h.order_id]=h; } });
-    var seen={}, rows=[], missingPrice={}, noCity=0, noPin=0;
+    var seen={}, rows=[], missingPrice={}, noCity=0, noPin=0, noPinOrders=[], noCityNames={};
     hist.filter(function(h){ return h.type==='dispatch' && !h.voided; })
       .sort(function(a,b){ return String(a.created_at).localeCompare(String(b.created_at)); })
       .forEach(function(h){
@@ -61,8 +61,8 @@
         var act=num(pk.actual_weight), vol=num(pk.vol_weight);
         var w=(act!=null||vol!=null)?Math.max(act||0,vol||0):(d.weight!=null?d.weight:null);
         var vendor=vendorOf(d.courier||pk.courier_partner,awb);
-        var city=cities[d.name]||''; if(!city) noCity++;
-        var pin=d.pincode||pk.pincode||orderPin[h.order_id]||''; if(!pin) noPin++;
+        var city=cities[d.name]||''; if(!city){ noCity++; if(d.name) noCityNames[d.name]=1; }
+        var pin=d.pincode||pk.pincode||orderPin[h.order_id]||''; if(!pin){ noPin++; noPinOrders.push(h.order_id); }
         rows.push({orderNo:h.order_id, date:p.y+'-'+('0'+p.m).slice(-2)+'-'+('0'+p.d).slice(-2), awb:awb, name:d.name, dest:city,
           pcs:1, vendor:vendor, weight:w==null?null:Math.round(w*100)/100, remarks:'', pincode:pin, mode:modeOf(pk.shipping_method,d.courier||pk.courier_partner),
           items:parts.join('; '), invoice:Math.round(tot*100)/100, units:pcs});
@@ -71,7 +71,7 @@
         if(saved) last.remarks=saved; else if(/^GATI/.test(last.vendor)&&(svc[last.pincode]==='1'||svc[last.pincode]==='2')) last.remarks='ODA LOCATION 750';
       });
     extra.forEach(function(x){ rows.push({orderNo:x.orderNo,date:x.date,awb:x.awb,name:x.name,dest:x.dest,pcs:x.pcs||1,vendor:x.vendor,weight:x.weight,remarks:x.remarks||'',pincode:x.pincode,mode:x.mode||'Road',items:x.items,invoice:x.invoice==null?null:x.invoice,units:0,extra:true}); });
-    return {rows:rows, missingPrice:Object.keys(missingPrice), rowsWithoutCity:noCity, rowsWithoutPin:noPin};
+    return {rows:rows, missingPrice:Object.keys(missingPrice), rowsWithoutCity:noCity, rowsWithoutPin:noPin, noPinOrders:noPinOrders, noCityNames:Object.keys(noCityNames)};
   }
   var api={parseDetail:parseDetail,build:build,MONTHS:MONTHS,vendorOf:vendorOf};
 
