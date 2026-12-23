@@ -631,6 +631,7 @@ td{font-variant-numeric:tabular-nums}
   .split-form:has(> .split-left[style*="block"]:not(.form-collapsed)){gap:26px}
 }
 </style>
+<link rel="stylesheet" href="polish.css">
 </head>
 <body>
 <h1 class="sr-only">CaratLane Warehouse Management System — EPS Worldwide Integrated Logistics</h1>
@@ -12936,7 +12937,7 @@ function toast(msg,type='s'){
   const el=document.getElementById('toast');
   el.textContent=msg;el.className='show '+type;
   clearTimeout(toastTimer);
-  toastTimer=setTimeout(()=>{el.className='';},3500);
+  toastTimer=setTimeout(()=>{el.className='';},Math.min(9000,Math.max(3500,String(msg).length*60)));
 }
 // Full-size in-page viewer for photo thumbnails (POD / weighing-scale
 // photos, stored as data: URLs). Chrome refuses to open a data: URL as
@@ -15166,6 +15167,12 @@ if(_trackToken){
 </script>
 <script src="oda-returns-addon.js"></script>
 <script src="shipmozo-addon.js"></script>
+<script src="shipmozo-import-lib.js"></script>
+<script src="store-cities.js"></script>
+<script src="billing-lib.js"></script>
+<script src="billing-addon.js"></script>
+<script src="ux-addon.js"></script>
+<script src="polish-addon.js"></script>
 <script src="shipmozo-evidence-addon.js"></script>
 <script src="shipmozo-tracking-addon.js"></script>
 </body>
