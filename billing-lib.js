@@ -16,7 +16,7 @@
     d=String(d||''); var o={};
     var m=d.match(/AWB:\s*([^\s·]+)/i); o.awb=m?m[1].trim():'';
     m=d.match(/Courier:\s*([^·]+?)\s*(?:·|$)/i); o.courier=m?m[1].trim():'';
-    m=d.match(/To:\s*(.+?),\s*(\d{6})\s*(?:·|$)/i); if(m){ o.name=m[1].trim(); o.pincode=m[2]; } else { m=d.match(/To:\s*([^·]+?)\s*(?:·|$)/i); o.name=m?m[1].trim():''; o.pincode=''; }
+    m=d.match(/To:\s*(.+?),\s*(\d{6})\s*(?:·|$)/i); if(m){ o.name=m[1].trim(); o.pincode=m[2]; } else { m=d.match(/To:\s*([^·]+?)\s*(?:·|$)/i); o.name=m?m[1].trim().replace(/[\s,]+$/,''):''; o.pincode=''; }
     m=d.match(/Weight:\s*([\d.]+)\s*kg/i); o.weight=m?parseFloat(m[1]):null;
     m=d.match(/·\s*(\d+)\s*SKUs?/i); o.skuCount=m?parseInt(m[1],10):null;
     return o;
@@ -41,16 +41,19 @@
     if(/^SPBP/i.test(a)) return 'EKART';
     return c.toUpperCase();
   }
+  // Dispatches added by hand (re-sent RTO parcels and similar) have no scan-to-dispatch record of their own.
+  function isManual(h){ return /^DSP-/.test(String(h.id||'')); }
   function build(opts){
     var hist=opts.history||[], prices=opts.prices||{}, cities=opts.cities||{}, orderPin=opts.orderPin||{}, assume=opts.assume||null, remarkMap=opts.remarks||{}, extra=opts.extraRows||[], svc=opts.gati||{}, y=opts.year, mo=opts.month;
     var packed={};   // order -> last 'dispatched' (packed) record
-    hist.forEach(function(h){ if(h.type==='dispatched' && !h.voided){ packed[h.order_id]=h; } });
+    var byAwb={};    // order|awb -> packed record, so a re-sent order never lends its new record to the old AWB
+    hist.forEach(function(h){ if(h.type==='dispatched' && !h.voided){ if(!isManual(h)||!packed[h.order_id]) packed[h.order_id]=h; if(h.awb) byAwb[h.order_id+'|'+h.awb]=h; } });
     var seen={}, rows=[], missingPrice={}, assumed={}, noCity=0, noPin=0, noPinOrders=[], noCityNames={};
     hist.filter(function(h){ return h.type==='dispatch' && !h.voided; })
       .sort(function(a,b){ return String(a.created_at).localeCompare(String(b.created_at)); })
       .forEach(function(h){
         var p=istParts(h.created_at); if(!p||p.y!==y||p.m!==mo) return;
-        var d=parseDetail(h.detail); var pk=packed[h.order_id]||{};
+        var d=parseDetail(h.detail); var pk=byAwb[h.order_id+'|'+d.awb]||packed[h.order_id]||{};
         var awb=d.awb||pk.awb||''; var key=h.order_id+'|'+awb; if(seen[key]) return; seen[key]=1;
         var its=parseItems(pk.items), tot=0, pcs=0, parts=[];
         var agg={}; its.forEach(function(i){ if(!i||!i.sku) return; agg[i.sku]=(agg[i.sku]||0)+(parseInt(i.qty,10)||0); });
@@ -70,8 +73,24 @@
         var saved=remarkMap[h.order_id+'|'+awb]||remarkMap[h.order_id+'|'];
         if(saved) last.remarks=saved; else if(/^GATI/.test(last.vendor)&&(svc[last.pincode]==='1'||svc[last.pincode]==='2')) last.remarks='ODA LOCATION 750';
       });
+    var manual=[], noItems=[], known={}; rows.forEach(function(x){ if(x.awb) known[x.awb]=1; }); extra.forEach(function(x){ if(x.awb) known[x.awb]=1; });
+    hist.forEach(function(h){
+      if(h.type!=='dispatched'||h.voided||!isManual(h)||!h.awb||known[h.awb]) return;
+      var c=istParts(h.created_at), m=String(h.ts||'').match(/^(\d{1,2})\s+([A-Za-z]{3})/), mi=m?MONTHS.indexOf(m[2].charAt(0).toUpperCase()+m[2].slice(1,3).toLowerCase())+1:0;
+      if(!c||!mi) return; var yr=mi>c.m?c.y-1:c.y; if(yr!==y||mi!==mo) return; known[h.awb]=1;
+      var again=/^DSP-RECONNECT/.test(h.id), tot=0, parts=[];
+      parseItems(h.items).forEach(function(i){ var q=parseInt(i.qty,10)||0, p=prices[i.sku]; parts.push(i.sku+' x'+q);
+        if(p==null&&assume&&assume.match.test(i.sku)){ p=assume.price; assumed[i.sku]=assumed[i.sku]||{price:p,qty:0}; assumed[i.sku].qty+=q; } if(p==null){ missingPrice[i.sku]=1; p=0; } tot+=q*p; });
+      if(!parts.length) noItems.push(h.order_id);
+      var nm=String(h.recipient_name||'').replace(/[\s,]+$/,''), city=cities[nm]||'', pin=h.pincode||orderPin[h.order_id]||'', a=num(h.actual_weight), v=num(h.vol_weight);
+      if(!city){ noCity++; if(nm) noCityNames[nm]=1; } if(!pin){ noPin++; noPinOrders.push(h.order_id); }
+      manual.push(h.order_id);
+      rows.push({orderNo:h.order_id+(again?' RECONNECT':''),date:yr+'-'+('0'+mi).slice(-2)+'-'+('0'+m[1]).slice(-2),awb:h.awb,name:nm,dest:city,pcs:1,vendor:vendorOf(h.courier_partner,h.awb).replace(/ SUF$/,''),
+        weight:a==null&&v==null?null:Math.round(Math.max(a||0,v||0)*100)/100,remarks:remarkMap[h.order_id+' RECONNECT|'+h.awb]||remarkMap[h.order_id+'|'+h.awb]||(again?'RE-DISPATCH OF RTO PARCEL':''),pincode:pin,
+        mode:modeOf(h.shipping_method,h.courier_partner),items:parts.join('; '),invoice:parts.length?Math.round(tot*100)/100:null,units:0});
+    });
     extra.forEach(function(x){ rows.push({orderNo:x.orderNo,date:x.date,awb:x.awb,name:x.name,dest:x.dest,pcs:x.pcs||1,vendor:x.vendor,weight:x.weight,remarks:x.remarks||'',pincode:x.pincode,mode:x.mode||'Road',items:x.items,invoice:x.invoice==null?null:x.invoice,units:0,extra:true}); });
-    return {rows:rows, missingPrice:Object.keys(missingPrice), assumed:assumed, rowsWithoutCity:noCity, rowsWithoutPin:noPin, noPinOrders:noPinOrders, noCityNames:Object.keys(noCityNames)};
+    return {rows:rows, missingPrice:Object.keys(missingPrice), manual:manual, noItems:noItems, assumed:assumed, rowsWithoutCity:noCity, rowsWithoutPin:noPin, noPinOrders:noPinOrders, noCityNames:Object.keys(noCityNames)};
   }
   var api={parseDetail:parseDetail,build:build,MONTHS:MONTHS,vendorOf:vendorOf};
 
@@ -100,7 +119,7 @@
     [ 'Invoice amount = quantity x unit price per SKU, as on the WMS proforma invoice (before GST). Andheri office pickups are not WMS orders, so they are not on this sheet unless added by hand.',
       'FOV charges: ₹50 per order where the invoice amount is ₹5,000 or more; nil below ₹5,000.',
       'WEIGHT = higher of actual and volumetric weight (kg) from the WMS packing record. '+label+' rows are taken from the WMS dispatch records.',
-      'REMARKS: "RTO CHARGES" = parcel returned, bill the RTO; "ODA LOCATION 750" = ODA pincode, ODA charge ₹750; "RE-DISPATCH OF RTO PARCEL" = returned parcel sent again, bill as a fresh shipment. These are filled in by hand.'
+      'REMARKS: "RTO CHARGES" = parcel returned, bill the RTO; "ODA LOCATION 750" = ODA pincode, ODA charge ₹750; "RE-DISPATCH OF RTO PARCEL" = returned parcel sent again, bill as a fresh shipment. ODA and RE-DISPATCH remarks are filled from the WMS where it knows them; the rest are entered by hand.'
     ].concat(asmKeys.length?['ASSUMED PRICES, PLEASE CONFIRM: '+asmKeys.length+' SKU(s) have no price in the WMS and are charged at an assumed unit price: '+asmKeys.map(function(k){ return k+' x'+asm[k].qty+' at ₹'+asm[k].price; }).join('; ')+'. They make up ₹'+asmVal.toLocaleString('en-IN')+' of the invoice amount total.']:[]).forEach(function(t){ ws.addRow([t]); });
     var up=wb.addWorksheet('Unit Prices'); up.columns=[{width:18},{width:14},{width:60}];
     var today=new Date(); up.addRow(['Unit prices used (WMS SKU price list, as on '+('0'+today.getDate()).slice(-2)+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+today.getFullYear()+')']).getCell(1).font={bold:true,size:12};

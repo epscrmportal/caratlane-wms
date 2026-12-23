@@ -4504,7 +4504,7 @@ function renderDash(){
   const low=SKUS.filter(s=>inv[s.sku]&&getSt(inv[s.sku].qty)==='low');
   const out=SKUS.filter(s=>!inv[s.sku]||inv[s.sku].qty<=0);
   const tq=SKUS.reduce((a,s)=>a+(inv[s.sku]?inv[s.sku].qty:0),0);
-  const disp=history.filter(h=>h.type==='dispatch').length;
+  const disp=history.filter(isShipped).length;
   const rcv=history.filter(h=>h.type==='grn').length;
   const rets=history.filter(h=>h.type==='return').length;
   const pendingDispatch=history.filter(h=>h.type==='packed').length;
@@ -9270,7 +9270,7 @@ function updateMobileKPIs(){
     const d=new Date(t);
     return d.getFullYear()===todayY && d.getMonth()===todayM && d.getDate()===todayD;
   });
-  const dispatches=history.filter(h=>h.type==='dispatch'); // scan-to-dispatch records, same count as the Dashboard
+  const dispatches=history.filter(isShipped); // same count as the Dashboard
   // Same-day scope on both sides of the ratio — this used to divide
   // all-time exceptions by today's picks, a numerator/denominator
   // mismatch that overstated how bad (or good) accuracy looked on any
@@ -11907,7 +11907,7 @@ async function sendMISEmailNow(auto=false){
     weekLabel, weekStr,
     summary:{
       grns:wh.filter(h=>h.type==='grn').length,
-      dispatches:wh.filter(h=>h.type==='dispatched').length,
+      dispatches:getWeekDispatches(weekStr).length,
       returns:wh.filter(h=>h.type==='return').length,
       exceptions:wh.filter(h=>h.type==='exception').length,
     },
@@ -11998,10 +11998,19 @@ function getWeekHistory(weekStr){
   const {start,end}=getWeekBounds(weekStr);
   const s=start.getTime(),e=end.getTime();
   return history.filter(h=>{
-    if(!h.ts)return false;
+    if(!h.ts||h.voided)return false;
     const t=parseDisplayTs(h.ts);
     return t>0&&t>=s&&t<=e;
   });
+}
+// One definition of a dispatch for every screen and export: the 'dispatched' record
+// (it carries the AWB), counted on the day it left. The separate 'dispatch' scan log is
+// not used for counting: it misses early September and repeats some orders.
+function isShipped(h){ return h.type==='dispatched'&&!h.voided; }
+function shippedTime(h){ return parseDisplayTs(h.dispatchedAt||h.ts)||0; }
+function getWeekDispatches(weekStr){
+  const {start,end}=getWeekBounds(weekStr);
+  return history.filter(h=>isShipped(h)&&shippedTime(h)>=+start&&shippedTime(h)<=+end);
 }
 
 // ═══ MONTHLY MASTER REPORT helpers ═══
@@ -12096,14 +12105,12 @@ function renderReports(){
   const {start,end}=getWeekBounds(weekStr);
   const wh=getWeekHistory(weekStr);
   const grns=wh.filter(h=>h.type==='grn');
-  const disps=wh.filter(h=>h.type==='dispatched');
+  const disps=getWeekDispatches(weekStr); // by dispatch date
   const rets=wh.filter(h=>h.type==='return');
   const picks=wh.filter(h=>h.type==='pick');
   const exceptions=wh.filter(h=>h.type==='exception');
   // A 'packed' record turns into 'dispatched' once its AWB is assigned but keeps
-  // its packing time, so `disps` is "packed this week, since dispatched". The
-  // separate 'dispatch' record carries the real dispatch time.
-  const sentCount=wh.filter(h=>h.type==='dispatch').length;
+  // its packing time in ts, so packing counts use ts and dispatch counts dispatchedAt.
   const packed=wh.filter(h=>h.type==='packed'||h.type==='dispatched');
   const low=SKUS.filter(s=>inv[s.sku]&&getSt(inv[s.sku].qty)==='low').length;
   const out=SKUS.filter(s=>!inv[s.sku]||inv[s.sku].qty<=0).length;
@@ -12127,9 +12134,9 @@ function renderReports(){
         <div style="font-size:10px;color:var(--t3)">${packed.length} packed</div>
       </div>
       <div style="background:var(--s2);border-radius:8px;padding:10px;text-align:center">
-        <div style="font-size:24px;font-weight:700;color:var(--gold)">${sentCount}</div>
+        <div style="font-size:24px;font-weight:700;color:var(--gold)">${disps.length}</div>
         <div style="font-size:10px;color:var(--t2)">Dispatched</div>
-        <div style="font-size:10px;color:var(--t3)">by dispatch date</div>
+        <div style="font-size:10px;color:var(--t3)">${totalUnitsOut} units out</div>
       </div>
       <div style="background:var(--wbg);border-radius:8px;padding:10px;text-align:center">
         <div style="font-size:24px;font-weight:700;color:var(--wt)">${rets.length}</div>
@@ -12160,7 +12167,7 @@ function renderReports(){
     return {sku, name:s?s.sub:sku, variant:s?s.variant:'', qtyIn:inBySku[sku]||0, qtyOut:outBySku[sku]||0};
   }).sort((a,b)=>(b.qtyIn+b.qtyOut)-(a.qtyIn+a.qtyOut));
   document.getElementById('rpt-sku-movement').innerHTML=skuMoveRows.length?`
-    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${skuMoveRows.length} SKU(s) moved · ${totalUnitsIn} units in · ${totalUnitsOut} units out (orders packed this week and since dispatched)</div>
+    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${skuMoveRows.length} SKU(s) moved · ${totalUnitsIn} units in · ${totalUnitsOut} units out (by dispatch date)</div>
     <div class="tw"><table><thead><tr><th>SKU</th><th>Item</th><th>Variant</th><th>Qty In</th><th>Qty Out</th><th>Net</th></tr></thead><tbody>
     ${skuMoveRows.map(r=>{
       const net=r.qtyIn-r.qtyOut;
@@ -12184,7 +12191,7 @@ function renderReports(){
   // OUTBOUND — every column captured at dispatch, including the actual
   // SKU/qty breakdown of what shipped (previously only a unit total).
   document.getElementById('rpt-outbound').innerHTML=disps.length?`
-    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${disps.length} orders packed this week and since dispatched · ${totalUnitsOut} units</div>
+    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${disps.length} orders dispatched · ${totalUnitsOut} units</div>
     <div class="tw"><table><thead><tr><th>Dispatch ID</th><th>Order ID</th><th>AWB</th><th>Recipient</th><th>Phone</th><th>Pincode</th><th>Courier</th><th>Shipping</th><th>Items (SKU x Qty)</th><th>Box (cm)</th><th>Chargeable (kg)</th><th>Dispatched At</th></tr></thead><tbody>
     ${disps.map(d=>{
       const dims=d.boxL?`${d.boxL}×${d.boxW}×${d.boxH}`:'—';
@@ -12281,7 +12288,7 @@ function downloadWeeklyCSV(){
   csv+=`Generated:,${new Date().toLocaleString('en-IN')}\n\n`;
 
   const grns=wh.filter(h=>h.type==='grn');
-  const disps=wh.filter(h=>h.type==='dispatched');
+  const disps=getWeekDispatches(weekStr); // by dispatch date
 
   // Per-SKU qty in/out for the week — same breakdown as the on-screen
   // "Product Movement" table, so the CSV isn't missing what the page shows.
@@ -12889,7 +12896,7 @@ function printWeeklyReport(){
   const wh=getWeekHistory(weekStr);
   const weekLabel=`${start.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})} – ${end.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}`;
   const grns=wh.filter(h=>h.type==='grn');
-  const disps=wh.filter(h=>h.type==='dispatched');
+  const disps=getWeekDispatches(weekStr); // by dispatch date
   const rets=wh.filter(h=>h.type==='return');
   const picks=wh.filter(h=>h.type==='pick');
   const exceptions=wh.filter(h=>h.type==='exception');

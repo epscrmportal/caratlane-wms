@@ -1,7 +1,7 @@
 /* Pages addon — clearer Analytics, Reports and Finance pages.
    Presentation + correct counts only; no data is written anywhere.
    - A 'packed' record becomes 'dispatched' in place when its AWB is assigned and keeps its packing time, so
-     orders packed = both types. 'dispatch' is the separate record written at the moment of dispatch.
+     orders packed = both types, by packing time; orders dispatched = 'dispatched' records, by dispatch time.
    - Analytics: "Orders packed" and "Dispatched" now use the same sources as the Dashboard,
      a 14-day throughput chart, grouped alerts, tidy KPI grid.
    - Reports: the three download bars sit in one tidy row, week-vs-last-week line,
@@ -16,13 +16,21 @@
     return 0;
   }
   function dayKey(t){ var d=new Date(t); return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate(); }
-  function kind(h){ return h.type==='packed'||h.type==='dispatched'?'packed':h.type; }
+  // What one history record counts as, and when. A 'dispatched' record is both a packing (at ts) and a
+  // dispatch (at dispatchedAt); hand-added DSP-… records are re-sent parcels, not packed again. The
+  // separate 'dispatch' scan log is skipped: it misses early September and repeats some orders.
+  function each(h,cb){
+    if(!h||h.voided||h.type==='dispatch') return;
+    if(h.type==='packed'||h.type==='dispatched'){
+      if(!/^DSP-(RECONNECT|VM)/.test(String(h.id))) cb('packed',when(h));
+      if(h.type==='dispatched') cb('dispatch',shippedTime(h));
+    } else cb(h.type,when(h));
+  }
   // one pass over history: totals per kind, and per kind per day for the last 14 days
   function tally(){
     var all={}, day={}, from=new Date(); from.setHours(0,0,0,0); from.setDate(from.getDate()-13); from=+from;
     history.forEach(function(h){
-      if(!h||h.voided) return; var k=kind(h); all[k]=(all[k]||0)+1;
-      var t=when(h); if(!t||t<from) return; var d=k+'|'+dayKey(t); day[d]=(day[d]||0)+1;
+      each(h,function(k,t){ all[k]=(all[k]||0)+1; if(!t||t<from) return; var d=k+'|'+dayKey(t); day[d]=(day[d]||0)+1; });
     });
     return {all:function(k){ return all[k]||0; }, on:function(k,key){ return day[k+'|'+key]||0; }};
   }
@@ -136,8 +144,8 @@
       // A week still in progress is compared with the week before only up to the same weekday and time.
       var partial=now>=b.start&&now<=b.end, back=function(d){ var x=new Date(d); x.setDate(x.getDate()-7); return x; };
       var ps=back(b.start), pe=back(partial?now:b.end), C={}, O={};
-      history.forEach(function(h){ var t=typeof parseDisplayTs==='function'?parseDisplayTs(h.ts):0; if(!t) return; var k=kind(h);
-        if(t>=+b.start&&t<=+b.end) C[k]=(C[k]||0)+1; else if(t>=+ps&&t<=+pe) O[k]=(O[k]||0)+1; });
+      history.forEach(function(h){ each(h,function(k,t){ if(!t) return;
+        if(t>=+b.start&&t<=+b.end) C[k]=(C[k]||0)+1; else if(t>=+ps&&t<=+pe) O[k]=(O[k]||0)+1; }); });
       var than=partial?'by this point last week':'the week before';
       // more returns is not good news, so that chip is coloured the other way round
       function d(k,label,less){ var c=C[k]||0, o=O[k]||0, diff=c-o, good=less?-diff:diff, col=good>0?'var(--st)':good<0?'var(--dt)':'var(--t2)', ar=diff>0?'▲':diff<0?'▼':'•'; return '<span class="pg-chip"><b>'+label+'</b> '+c+' <em style="color:'+col+'">'+ar+' '+Math.abs(diff)+'</em> <span class="pg-than">vs '+o+' '+than+'</span></span>'; }

@@ -93,10 +93,11 @@
     var r=range(p), a=+r[0], b=+r[1], c={dispatch:0,packed:0,pick:0,grn:0,units:0};
     var H=[]; try{ H=history||[]; }catch(e){}
     H.forEach(function(h){
-      if(!h||h.voided) return; var t=stamp(h); if(!t||t<a||t>=b) return;
-      if(h.type==='dispatch') c.dispatch++;
+      if(!h||h.voided) return;
+      if(h.type==='dispatched'){ var s=typeof shippedTime==='function'?shippedTime(h):stamp(h); if(s>=a&&s<b) c.dispatch++; if(/^DSP-(RECONNECT|VM)/.test(String(h.id))) return; }
+      var t=stamp(h); if(!t||t<a||t>=b) return;
       // 'packed' = waiting for its AWB; the same record becomes 'dispatched' later, keeping its packing time
-      else if(h.type==='packed'||h.type==='dispatched'){ c.packed++; (h.items||[]).forEach(function(i){ c.units+=parseInt(i.qty,10)||0; }); }
+      if(h.type==='packed'||h.type==='dispatched'){ c.packed++; (h.items||[]).forEach(function(i){ c.units+=parseInt(i.qty,10)||0; }); }
       else if(h.type==='pick') c.pick++;
       else if(h.type==='grn') c.grn++;
     });

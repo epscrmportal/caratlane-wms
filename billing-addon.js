@@ -37,6 +37,7 @@
   }
   function cityMap(){ return window.STORE_CITIES||{}; }
   function guessCity(name,cities){
+    name=String(name||'').replace(/[\s,]+$/,'');
     if(cities[name]) return cities[name];
     var m=String(name||'').match(/^CL-ST-([A-Za-z]+)-/i); var by=window.STORE_CITY_BY_CODE||{};
     return m&&by[m[1].toUpperCase()]||'';
@@ -52,15 +53,27 @@
     var from=new Date(Date.UTC(y,mo-1,1)-330*60000-86400000).toISOString(), to=new Date(Date.UTC(y,mo,1)-330*60000+86400000).toISOString();
     var disp=await pageAll(function(){ return supa.from('history').select('id,type,order_id,detail,created_at,voided').eq('type','dispatch').gte('created_at',from).lt('created_at',to).order('created_at',{ascending:true}).order('id',{ascending:true}); });
     var ids=[]; disp.forEach(function(h){ if(ids.indexOf(h.order_id)<0) ids.push(h.order_id); });
-    var packed=[], pins={};
+    var packed=[], pins={}, noPin=[];
+    // dispatches added by hand (re-sent RTO parcels) have no scan record, so fetch them on their own
+    var man=await pageAll(function(){ return supa.from('history').select('id,type,order_id,ts,awb,pincode,recipient_name,actual_weight,vol_weight,courier_partner,shipping_method,items,created_at,voided').eq('type','dispatched').like('id','DSP-%').gte('created_at',from).order('id',{ascending:true}); });
+    man.forEach(function(h){ if(ids.indexOf(h.order_id)<0) ids.push(h.order_id); });
     for(var i=0;i<ids.length;i+=80){
       var part=ids.slice(i,i+80);
       var p=await supa.from('history').select('id,type,order_id,awb,pincode,actual_weight,vol_weight,courier_partner,shipping_method,items,created_at,voided').eq('type','dispatched').in('order_id',part).order('created_at',{ascending:true});
       if(p.error) throw p.error; packed=packed.concat(p.data||[]);
-      var o=await supa.from('orders').select('id,pincode').in('id',part);
-      if(!o.error) (o.data||[]).forEach(function(x){ if(x.pincode) pins[x.id]=x.pincode; });
+      var o=await supa.from('orders').select('id,pincode,customer_name').in('id',part);
+      if(!o.error) (o.data||[]).forEach(function(x){ if(x.pincode) pins[x.id]=x.pincode; else if(x.customer_name) noPin.push(x); });
     }
+    // an order saved without a pincode uses the one on that store's other orders, if they all agree
+    if(noPin.length){
+      var nm=noPin.map(function(x){ return x.customer_name; }).filter(function(v,i,a){ return a.indexOf(v)===i; });
+      var s=await supa.from('orders').select('customer_name,pincode').in('customer_name',nm).not('pincode','is',null), by={};
+      if(!s.error) (s.data||[]).forEach(function(x){ if(/^\d{6}$/.test(x.pincode)) (by[x.customer_name]=by[x.customer_name]||{})[x.pincode]=1; });
+      noPin.forEach(function(x){ var k=Object.keys(by[x.customer_name]||{}); if(k.length===1) pins[x.id]=k[0]; });
+    }
+    packed=packed.filter(function(h){ return !/^DSP-/.test(h.id); }).concat(man);
     var cities={};
+    man.forEach(function(h){ var n=String(h.recipient_name||'').replace(/[\s,]+$/,''), c=guessCity(n,cityMap()); if(c) cities[n]=c; });
     disp.forEach(function(h){ var d=BillingLib.parseDetail(h.detail); if(d.name&&!cities[d.name]){ var c=guessCity(d.name,cityMap()); if(c) cities[d.name]=c; } });
     var ev=[]; try{ var e=await supa.from('order_events').select('event_type,detail').eq('order_id','BILLING-'+y+'-'+('0'+mo).slice(-2)).in('event_type',['billing_remark','billing_extra_row']).order('id',{ascending:true}); ev=e.data||[]; }catch(x){}
     var rm={}, ex=[]; ev.forEach(function(v){ var d=typeof v.detail==='string'?JSON.parse(v.detail):(v.detail||{}); if(v.event_type==='billing_remark'&&d.orderNo) rm[d.orderNo+'|'+(d.awb||'')]=d.remark; else if(v.event_type==='billing_extra_row'&&d.row) ex.push(d.row); });
@@ -85,6 +98,8 @@
     var as=r.assumed||{}, ak=Object.keys(as).sort(), av=ak.reduce(function(a,k){ return a+as[k].price*as[k].qty; },0);
     if(ak.length) w.push('<b>Price assumed, please confirm:</b> '+ak.length+' UNI-GS SKU(s) have no price in the WMS, so ₹'+ASSUME.price+' each was used (the rate of other UNI-GS sizes on earlier sheets): '+esc(ak.join(', '))+'. That is '+fmtINR(av)+' of the total, and the Excel says so too. Set the real prices on the Inventory page.');
     if(r.missingPrice.length) w.push(r.missingPrice.length+' SKU(s) have no price in the WMS, so their value shows as 0: '+esc(r.missingPrice.join(', ')));
+    if((r.manual||[]).length) w.push(r.manual.length+' shipment(s) added by hand, such as re-sent RTO parcels, are included: '+esc(r.manual.join(', ')));
+    if((r.noItems||[]).length) w.push('<b>Needs filling in:</b> '+esc(r.noItems.join(', '))+' has no items in the WMS, so its invoice amount is blank');
     if(r.rowsWithoutPin) w.push(r.rowsWithoutPin+' row(s) have no pincode — fill them in the sheet. Orders: '+esc((r.noPinOrders||[]).slice(0,12).join(', '))+((r.noPinOrders||[]).length>12?' and '+(r.noPinOrders.length-12)+' more':''));
     if(r.rowsWithoutCity) w.push(r.rowsWithoutCity+' row(s) have an unknown destination city — fill DEST in the sheet. <details style="display:inline"><summary style="cursor:pointer;display:inline;color:var(--gold)">Show the '+(r.noCityNames||[]).length+' stores</summary>'+esc((r.noCityNames||[]).join(' · '))+'</details>');
     var nr=r.rows.filter(function(x){ return x.remarks; }).length, ne=r.rows.filter(function(x){ return x.extra; }).length; w.push(nr+' row(s) carry remarks (RTO / ODA / re-dispatch)'+(ne?', including '+ne+' saved earlier-month or reconnected rows':'')+'. Andheri office pickups are not on this sheet.');
