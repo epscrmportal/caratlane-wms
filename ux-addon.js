@@ -95,7 +95,8 @@
     H.forEach(function(h){
       if(!h||h.voided) return; var t=stamp(h); if(!t||t<a||t>=b) return;
       if(h.type==='dispatch') c.dispatch++;
-      else if(h.type==='dispatched'){ c.packed++; (h.items||[]).forEach(function(i){ c.units+=parseInt(i.qty,10)||0; }); }
+      // 'packed' = waiting for its AWB; the same record becomes 'dispatched' later, keeping its packing time
+      else if(h.type==='packed'||h.type==='dispatched'){ c.packed++; (h.items||[]).forEach(function(i){ c.units+=parseInt(i.qty,10)||0; }); }
       else if(h.type==='pick') c.pick++;
       else if(h.type==='grn') c.grn++;
     });
@@ -111,8 +112,14 @@
       'Dispatched: '+s.c.dispatch+' orders\nPacked: '+s.c.packed+' orders ('+s.c.units+' units)\nPicked: '+s.c.pick+' orders\nGoods received (GRN): '+s.c.grn+'\n'+
       'Open orders now: '+s.open.unassigned+' not yet assigned, '+s.open.assigned+' assigned for picking, '+s.open.picked+' picked and waiting to pack'+(s.oldestDays>=1?'\nOldest open order: '+s.oldestDays+' days old':'');
   }
+  // changes whenever orders or movements load or change, so the card never sits on old zeros
+  function dataSig(){ var a=0,b=0,st=''; try{ a=(history||[]).length; }catch(e){} try{ var c={}; (orders||[]).forEach(function(o){ c[o.status]=(c[o.status]||0)+1; }); b=(orders||[]).length; st=JSON.stringify(c); }catch(e){} return (a&&b)?a+'|'+b+'|'+st:''; }
+  var lastSig=null, waits=0;
   function renderSummary(){
     var el=$('ux-sum'); if(!el) return;
+    lastSig=dataSig();
+    if(!lastSig){ el.innerHTML='<div class="stitle" style="margin:0"><i class="ti ti-report-analytics"></i> Summary</div><div style="font-size:12px;color:var(--t2);margin-top:6px">'+(++waits>10?'No orders or movements have loaded yet. Check the connection, then refresh the page.':'Loading…')+'</div>'; return; }
+    waits=0;
     var s=summary(period);
     var tabs=[['today','Today'],['yesterday','Yesterday'],['week','7 days'],['month','This month']];
     function kpi(n,l){ return '<div style="flex:1;min-width:92px;background:var(--s2);border:0.5px solid var(--b);border-radius:8px;padding:8px 10px"><div style="font-size:20px;font-weight:700;line-height:1.1">'+n+'</div><div style="font-size:11px;color:var(--t2)">'+l+'</div></div>'; }
@@ -125,8 +132,11 @@
     $('ux-copy').onclick=function(){ var t=msg(summary(period)); try{ navigator.clipboard.writeText(t).then(function(){ toastMsg('Summary copied — paste it in WhatsApp'); },function(){ toastMsg('Could not copy — your browser blocked it','w'); }); }catch(e){ toastMsg('Could not copy — your browser blocked it','w'); } };
   }
   function injectSummary(){
-    var host=$('page-dashboard'); if(!host||role()==='packaging_viewer') return;
-    if($('ux-sum')){ return; }
+    // wait for the login, and never show this internal card to the client login (it used to be added
+    // before the role was known, so the client saw it too)
+    var host=$('page-dashboard'), old=$('ux-sum');
+    if(!host||!role()||role()==='packaging_viewer'){ if(old) old.remove(); return; }
+    if($('ux-sum')){ var sig=dataSig(); if(!sig||sig!==lastSig) renderSummary(); return; }
     var after=$('stat-cards'); if(!after||!after.parentNode) return;
     var card=document.createElement('div'); card.id='ux-sum'; card.style.cssText='margin:0 0 14px;padding:12px;border:0.5px solid var(--b);border-radius:10px';
     after.parentNode.insertBefore(card,after.nextSibling); renderSummary();

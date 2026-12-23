@@ -42,10 +42,10 @@
     return c.toUpperCase();
   }
   function build(opts){
-    var hist=opts.history||[], prices=opts.prices||{}, cities=opts.cities||{}, orderPin=opts.orderPin||{}, remarkMap=opts.remarks||{}, extra=opts.extraRows||[], svc=opts.gati||{}, y=opts.year, mo=opts.month;
+    var hist=opts.history||[], prices=opts.prices||{}, cities=opts.cities||{}, orderPin=opts.orderPin||{}, assume=opts.assume||null, remarkMap=opts.remarks||{}, extra=opts.extraRows||[], svc=opts.gati||{}, y=opts.year, mo=opts.month;
     var packed={};   // order -> last 'dispatched' (packed) record
     hist.forEach(function(h){ if(h.type==='dispatched' && !h.voided){ packed[h.order_id]=h; } });
-    var seen={}, rows=[], missingPrice={}, noCity=0, noPin=0, noPinOrders=[], noCityNames={};
+    var seen={}, rows=[], missingPrice={}, assumed={}, noCity=0, noPin=0, noPinOrders=[], noCityNames={};
     hist.filter(function(h){ return h.type==='dispatch' && !h.voided; })
       .sort(function(a,b){ return String(a.created_at).localeCompare(String(b.created_at)); })
       .forEach(function(h){
@@ -56,7 +56,7 @@
         var agg={}; its.forEach(function(i){ if(!i||!i.sku) return; agg[i.sku]=(agg[i.sku]||0)+(parseInt(i.qty,10)||0); });
         Object.keys(agg).forEach(function(sku){
           var q=agg[sku]; parts.push(sku+' x'+q); pcs+=q;
-          var pr=prices[sku]; if(pr==null){ missingPrice[sku]=1; pr=0; } tot+=q*pr;
+          var pr=prices[sku]; if(pr==null&&assume&&assume.match.test(sku)){ pr=assume.price; assumed[sku]=assumed[sku]||{price:pr,qty:0}; assumed[sku].qty+=q; } if(pr==null){ missingPrice[sku]=1; pr=0; } tot+=q*pr;
         });
         var act=num(pk.actual_weight), vol=num(pk.vol_weight);
         var w=(act!=null||vol!=null)?Math.max(act||0,vol||0):(d.weight!=null?d.weight:null);
@@ -71,7 +71,7 @@
         if(saved) last.remarks=saved; else if(/^GATI/.test(last.vendor)&&(svc[last.pincode]==='1'||svc[last.pincode]==='2')) last.remarks='ODA LOCATION 750';
       });
     extra.forEach(function(x){ rows.push({orderNo:x.orderNo,date:x.date,awb:x.awb,name:x.name,dest:x.dest,pcs:x.pcs||1,vendor:x.vendor,weight:x.weight,remarks:x.remarks||'',pincode:x.pincode,mode:x.mode||'Road',items:x.items,invoice:x.invoice==null?null:x.invoice,units:0,extra:true}); });
-    return {rows:rows, missingPrice:Object.keys(missingPrice), rowsWithoutCity:noCity, rowsWithoutPin:noPin, noPinOrders:noPinOrders, noCityNames:Object.keys(noCityNames)};
+    return {rows:rows, missingPrice:Object.keys(missingPrice), assumed:assumed, rowsWithoutCity:noCity, rowsWithoutPin:noPin, noPinOrders:noPinOrders, noCityNames:Object.keys(noCityNames)};
   }
   var api={parseDetail:parseDetail,build:build,MONTHS:MONTHS,vendorOf:vendorOf};
 
@@ -81,6 +81,7 @@
   var MON=['January','February','March','April','May','June','July','August','September','October','November','December'];
   function thin(){ var s={style:'thin',color:{argb:'FF999999'}}; return {top:s,left:s,bottom:s,right:s}; }
   async function make(ExcelJS,res,prices){
+    var asm=res.assumed||{}, asmKeys=Object.keys(asm).sort(), asmVal=asmKeys.reduce(function(a,k){ return a+asm[k].price*asm[k].qty; },0);
     var wb=new ExcelJS.Workbook(); var ws=wb.addWorksheet('Bhiwandi Dispatch',{views:[{state:'frozen',ySplit:1}]});
     ws.columns=WIDTHS.map(function(w){ return {width:w}; });
     var hr=ws.addRow(HEAD); hr.eachCell(function(c){ c.font={name:'Calibri',size:11,bold:true}; c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFFFF00'}}; c.alignment={horizontal:'center',vertical:'middle',wrapText:true}; c.border=thin(); });
@@ -100,12 +101,12 @@
       'FOV charges: ₹50 per order where the invoice amount is ₹5,000 or more; nil below ₹5,000.',
       'WEIGHT = higher of actual and volumetric weight (kg) from the WMS packing record. '+label+' rows are taken from the WMS dispatch records.',
       'REMARKS: "RTO CHARGES" = parcel returned, bill the RTO; "ODA LOCATION 750" = ODA pincode, ODA charge ₹750; "RE-DISPATCH OF RTO PARCEL" = returned parcel sent again, bill as a fresh shipment. These are filled in by hand.'
-    ].forEach(function(t){ ws.addRow([t]); });
+    ].concat(asmKeys.length?['ASSUMED PRICES, PLEASE CONFIRM: '+asmKeys.length+' SKU(s) have no price in the WMS and are charged at an assumed unit price: '+asmKeys.map(function(k){ return k+' x'+asm[k].qty+' at ₹'+asm[k].price; }).join('; ')+'. They make up ₹'+asmVal.toLocaleString('en-IN')+' of the invoice amount total.']:[]).forEach(function(t){ ws.addRow([t]); });
     var up=wb.addWorksheet('Unit Prices'); up.columns=[{width:18},{width:14},{width:60}];
     var today=new Date(); up.addRow(['Unit prices used (WMS SKU price list, as on '+('0'+today.getDate()).slice(-2)+'-'+('0'+(today.getMonth()+1)).slice(-2)+'-'+today.getFullYear()+')']).getCell(1).font={bold:true,size:12};
     up.addRow([]); var uh=up.addRow(['SKU','Unit price (₹)','Note']); uh.eachCell(function(c){ c.font={bold:true}; });
-    var skus={}; res.rows.forEach(function(x){ String(x.items).split('; ').forEach(function(p){ var m=p.match(/^(.+) x\d+$/); if(m) skus[m[1]]=1; }); });
-    Object.keys(skus).sort().forEach(function(s){ up.addRow([s,prices[s]!=null?prices[s]:null,prices[s]!=null?null:'NOT IN WMS PRICE LIST — value counted as 0; fill the price and amounts']); });
+    var skus={}; res.rows.forEach(function(x){ String(x.items).split('; ').forEach(function(p){ var m=p.match(/^(?:.*: )?(.+) x\d+$/); if(m) skus[m[1]]=1; /* saved rows may start with a note such as "RTO of October shipment: " */ }); });
+    Object.keys(skus).sort().forEach(function(s){ var a=asm[s]; up.addRow([s,a?a.price:prices[s]!=null?prices[s]:null,a?'ASSUMED — no price in the WMS; rate of other UNI-GS sizes used. Please confirm':prices[s]!=null?null:'NOT IN WMS PRICE LIST — value counted as 0; fill the price and amounts']); });
     return await wb.xlsx.writeBuffer();
   }
   api.make=make; api.HEAD=HEAD;

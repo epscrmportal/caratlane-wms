@@ -1549,7 +1549,7 @@ td{font-variant-numeric:tabular-nums}
   </div>
   <div style="font-size:11px;color:var(--t2);margin-top:6px" id="inv-ct"></div>
   <div class="sep" style="margin-top:14px"></div>
-  <div class="stitle"><i class="ti ti-history"></i> Inventory Version History (last 35 days)</div>
+  <div class="stitle"><i class="ti ti-history"></i> Inventory Version History</div>
   <div id="inv-version-history" style="margin-bottom:12px"></div>
 </div>
 
@@ -1771,7 +1771,7 @@ td{font-variant-numeric:tabular-nums}
   </div>
   <div class="sep"></div>
   <div class="fg2" style="margin-bottom:12px">
-    <div><div class="stitle">Inventory ABC Analysis</div><div id="abc-analysis"></div></div>
+    <div><div class="stitle">Inventory ABC (by units in stock)</div><div id="abc-analysis"></div></div>
     <div><div class="stitle">Low Stock SKUs (reorder)</div><div id="low-stock-list"></div></div>
   </div>
   <div class="sep"></div>
@@ -1843,7 +1843,7 @@ td{font-variant-numeric:tabular-nums}
       </div>
       <div style="background:var(--navy);color:#fff;padding:12px;border-radius:9px">
         <div style="font-size:24px;font-weight:bold" id="m-kpi-dispatch">0</div>
-        <div style="font-size:11px;margin-top:4px">Dispatches</div>
+        <div style="font-size:11px;margin-top:4px">Dispatches (all time)</div>
       </div>
     </div>
 
@@ -3398,11 +3398,13 @@ async function rollbackInventory(snapId){
     toast('Inventory rolled back to '+data.ts,'s');
   } catch(e){ toast('Rollback failed: '+(e.message||'unknown error'),'w'); }
 }
+const INV_HIST_DAYS=35, INV_HIST_MAX=1000; // how much the history list shows; older snapshots stay in the database
 async function loadInventoryHistory(){
   try {
-    const {data}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').gte('created_at',new Date(Date.now()-35*864e5).toISOString()).order('created_at',{ascending:false}).limit(1000);
+    const {data,error}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').gte('created_at',new Date(Date.now()-INV_HIST_DAYS*864e5).toISOString()).order('created_at',{ascending:false}).limit(INV_HIST_MAX);
+    if(error) throw error;
     return data||[];
-  } catch(e){ return []; }
+  } catch(e){ console.warn('loadInventoryHistory failed:',e.message||e); return null; } // null = could not load, [] = none
 }
 // Finds the most recent inventory snapshot at or before a given instant —
 // used to reconstruct "what was stock as of the start/end of month X"
@@ -4377,29 +4379,35 @@ const ORDER_SLA_HOURS = {
   'Standard':   { unassigned: 4,  assigned: 12 },
   'Pre-order':  { unassigned: 24, assigned: 48 }
 };
+// How long an order has waited past its limit in the current stage, or null.
+// Shared by the Dashboard banner and the "Waiting 7+ days" tab on Orders, so
+// both always count the same orders.
+const STALE_H=168;
+function orderSlaBreach(o,now){
+  const sla=ORDER_SLA_HOURS[o.priority]||ORDER_SLA_HOURS.Standard;
+  const st=o.status==='unassigned'?{since:o.createdAt,limit:sla.unassigned,stage:'unassigned'}
+          :o.status==='assigned'?{since:o.assignedAt,limit:sla.assigned,stage:'assigned, not yet picked'}:null;
+  if(!st||!st.since) return null;
+  const hrs=((now||Date.now())-new Date(st.since).getTime())/3600000;
+  return hrs>st.limit?{o,hrs,stage:st.stage,limit:st.limit}:null;
+}
+function openStaleOrders(){
+  ordqStatus='stale'; ordqPage=1;
+  const set=(id,v)=>{ const e=document.getElementById(id); if(e) e.value=v; };
+  set('ordq-search',''); set('ordq-priority',''); set('ordq-sort','old');
+  nav('orders');
+}
 function renderOrderAgingAlert(){
   const el=document.getElementById('order-aging-banner');
   if(!el) return;
   if(typeof orders==='undefined' || !orders.length){ el.innerHTML=''; return; }
   const now=Date.now();
-  const breaches=[];
-  orders.forEach(o=>{
-    if(o.status==='cancelled'||o.status==='picked') return;
-    const sla=ORDER_SLA_HOURS[o.priority]||ORDER_SLA_HOURS.Standard;
-    if(o.status==='unassigned' && o.createdAt){
-      const hrs=(now-new Date(o.createdAt).getTime())/3600000;
-      if(hrs>sla.unassigned) breaches.push({o,hrs,stage:'unassigned',limit:sla.unassigned});
-    } else if(o.status==='assigned' && o.assignedAt){
-      const hrs=(now-new Date(o.assignedAt).getTime())/3600000;
-      if(hrs>sla.assigned) breaches.push({o,hrs,stage:'assigned, not yet picked',limit:sla.assigned});
-    }
-  });
+  const breaches=orders.map(o=>orderSlaBreach(o,now)).filter(Boolean);
   breaches.sort((a,b)=>b.hrs-a.hrs);
   if(!breaches.length){ el.innerHTML=''; return; }
   // Orders stuck for over a week are almost always forgotten/closed ones — keep them
   // out of the live list so the genuinely late orders are visible.
-  const STALE_H=168;
-  const recent=breaches.filter(b=>b.hrs<=STALE_H).sort((a,b)=>b.hrs-a.hrs);
+  const recent=breaches.filter(b=>b.hrs<=STALE_H);
   const stale=breaches.filter(b=>b.hrs>STALE_H);
   const fmtAge=h=>h>=48?Math.floor(h/24)+' days':h.toFixed(1)+'h';
   const rows=recent.slice(0,8).map(b=>`<div style="font-size:11px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
@@ -4407,7 +4415,9 @@ function renderOrderAgingAlert(){
         <span style="color:var(--t2)">${esc(b.o.priority)} · ${b.stage}</span>
         <span style="color:var(--dt);font-weight:600">${fmtAge(b.hrs)} (SLA ${b.limit}h)</span>
       </div>`).join('');
-  const staleLine=stale.length?`<div style="font-size:11px;color:var(--t2);border-top:0.5px dashed var(--dt);padding-top:8px;margin-top:2px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><span><b>${stale.length}</b> older order(s) have been waiting over a week (oldest ${fmtAge(stale[0].hrs)}) — probably forgotten or already handled outside the WMS.</span><button class="btn-sm" onclick="nav('orders')">Review in Orders</button></div>`:'';
+  const tabs=ROLE_TABS[currentProfile?.role];
+  const canOpenOrders=tabs===null||(Array.isArray(tabs)&&tabs.includes('orders')); // the client login cannot open Orders
+  const staleLine=stale.length?`<div style="font-size:11px;color:var(--t2);border-top:0.5px dashed var(--dt);padding-top:8px;margin-top:2px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center"><span><b>${stale.length}</b> older order(s) have been waiting over a week (oldest ${fmtAge(stale[0].hrs)}).${canOpenOrders?' Check whether they were forgotten or already handled outside the WMS.':''}</span>${canOpenOrders?`<button class="btn-sm" onclick="openStaleOrders()">Show these ${stale.length}</button>`:''}</div>`:'';
   el.innerHTML=`<div style="background:var(--dbg);border:1px solid var(--dt);border-radius:10px;padding:12px 14px;margin-bottom:14px">
     <div style="font-weight:700;font-size:12px;color:var(--dt);display:flex;align-items:center;gap:6px;margin-bottom:8px"><i class="ti ti-clock-exclamation"></i>${recent.length?recent.length+' recent order(s) past SLA':'No recent orders past SLA'}${stale.length?' · '+stale.length+' stale':''}</div>
     <div style="display:flex;flex-direction:column;gap:6px">
@@ -4508,7 +4518,7 @@ function renderDash(){
     <div class="sc"><div class="sl"><i class="ti ti-check"></i>In stock</div><div class="sv">${ins}</div><div class="ss">${total-ins} empty SKUs</div></div>
     <div class="sc"><div class="sl"><i class="ti ti-alert-triangle"></i>Low stock</div><div class="sv" style="color:var(--wt)">${low.length}</div><div class="ss">≤3 units</div></div>
     <div class="sc"><div class="sl"><i class="ti ti-box"></i>Total units</div><div class="sv">${tq}</div><div class="ss">All SKUs combined</div></div>
-    <div class="sc"><div class="sl"><i class="ti ti-lock"></i>Reserved</div><div class="sv" id="sc-reserved-val" style="color:var(--wt)">—</div><div class="ss">Held by active picks</div></div>
+    <div class="sc"><div class="sl"><i class="ti ti-lock"></i>Reserved</div><div class="sv" id="sc-reserved-val" style="color:var(--wt)">${reservedTotalText()}</div><div class="ss">Held by active picks</div></div>
     <div class="sc"><div class="sl"><i class="ti ti-truck-delivery"></i>Dispatches</div><div class="sv">${disp}</div><div class="ss">All time</div></div>
     <div class="sc"><div class="sl"><i class="ti ti-package-import"></i>GRNs raised</div><div class="sv">${rcv}</div><div class="ss">All time</div></div>
     <div class="sc"><div class="sl"><i class="ti ti-package-export"></i>Returns</div><div class="sv">${rets}</div><div class="ss">All time</div></div>
@@ -4516,9 +4526,7 @@ function renderDash(){
   `;
   loadReservedMap().then(()=>{
     const el=document.getElementById('sc-reserved-val');
-    if(!el) return;
-    const totalHeld=Object.values(reservedMap).reduce((a,v)=>a+v,0);
-    el.textContent=totalHeld;
+    if(el) el.textContent=reservedTotalText();
   });
   const alerts=[...out.map(s=>({...s,st:'out'})),...low.map(s=>({...s,st:'low'}))].slice(0,30);
   const ae=document.getElementById('dash-alerts');
@@ -6442,10 +6450,12 @@ const ORDQ_TABS=[
   {key:'left_warehouse',label:'Left Warehouse'},
   {key:'dispatched',label:'Dispatched'},
   {key:'cancelled',label:'Cancelled'},
+  {key:'stale',label:'Waiting 7+ days'},
 ];
 function _ordqMatchesTab(o,key){
   if(key==='all') return true;
   if(key==='active') return o.status!=='dispatched' && o.status!=='cancelled';
+  if(key==='stale'){ const b=orderSlaBreach(o); return !!b && b.hrs>STALE_H; }
   return o.status===key;
 }
 function setOrdqStatus(key){ ordqStatus=key; ordqPage=1; renderOrdersBoard(); }
@@ -6518,7 +6528,7 @@ function renderOrdersBoard(){
   if(!orders.length){ el.innerHTML='<div class="empty">No orders yet</div>'; renderOrderAgingAlert(); return; }
   if(!boardOrders.length){
     const tabLabel=(ORDQ_TABS.find(t=>t.key===ordqStatus)||{}).label||'';
-    el.innerHTML=`<div class="empty">No ${ordqStatus==='all'?'':esc(tabLabel.toLowerCase())+' '}orders${searchQ?` matching "${esc(searchQ)}"`:''}${prioQ?` with ${esc(prioQ)} priority`:''}</div>`;
+    el.innerHTML=`<div class="empty">No ${ordqStatus==='all'||ordqStatus==='stale'?'':esc(tabLabel.toLowerCase())+' '}orders${ordqStatus==='stale'?' waiting over 7 days':''}${searchQ?` matching "${esc(searchQ)}"`:''}${prioQ?` with ${esc(prioQ)} priority`:''}</div>`;
     renderOrderAgingAlert();
     return;
   }
@@ -8901,9 +8911,9 @@ function renderABCAnalysis(){
   const c=analysis.slice(Math.ceil(analysis.length*0.5));
   el.innerHTML=`
     <div style="margin-bottom:8px;font-size:11px">
-      <div style="margin-bottom:6px;padding:8px;background:var(--sbg);border-radius:6px"><span style="font-weight:600;color:var(--st)">A Items (High value) — ${a.length} SKUs · ${a.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--st);margin-top:3px">High-priority stock, frequent movement</div></div>
-      <div style="margin-bottom:6px;padding:8px;background:var(--wbg);border-radius:6px"><span style="font-weight:600;color:var(--wt)">B Items (Medium value) — ${b.length} SKUs · ${b.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--wt);margin-top:3px">Standard inventory management</div></div>
-      <div style="padding:8px;background:var(--ibg);border-radius:6px"><span style="font-weight:600;color:var(--it)">C Items (Low value) — ${c.length} SKUs · ${c.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--it);margin-top:3px">Slow-moving, periodic review</div></div>
+      <div style="margin-bottom:6px;padding:8px;background:var(--sbg);border-radius:6px"><span style="font-weight:600;color:var(--st)">A — most stock (top 20% of SKUs) — ${a.length} SKUs · ${a.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--st);margin-top:3px">Ranked by units in stock now, not by price or sales</div></div>
+      <div style="margin-bottom:6px;padding:8px;background:var(--wbg);border-radius:6px"><span style="font-weight:600;color:var(--wt)">B — medium stock (next 30%) — ${b.length} SKUs · ${b.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--wt);margin-top:3px">Next group by units in stock</div></div>
+      <div style="padding:8px;background:var(--ibg);border-radius:6px"><span style="font-weight:600;color:var(--it)">C — least stock (remaining 50%) — ${c.length} SKUs · ${c.reduce((x,s)=>x+(inv[s.sku]||{qty:0}).qty,0)} units</span><div style="font-size:10px;color:var(--it);margin-top:3px">Fewest units in stock, including items at zero</div></div>
     </div>
   `;
 }
@@ -9292,9 +9302,8 @@ function updateMobileKPIs(){
   document.getElementById('m-progress').textContent=progress+'%';
   document.getElementById('m-current-order').textContent=pkQueue>0?packingQueue[0].orderId:'—';
   loadReservedMap().then(()=>{
-    const totalHeld=Object.values(reservedMap).reduce((a,v)=>a+v,0);
     const el=document.getElementById('m-held-stock');
-    if(el) el.textContent=totalHeld+' units';
+    if(el) el.textContent=reservedTotalText()+' units';
   });
 }
 
@@ -10765,13 +10774,21 @@ function renderCapacityAlerts(){
   const alerts=[];
   const totalShelf=RACK_LETTERS.length*SHELVES_PER_RACK;
   let totalOccupied=0;
+  // Count each real shelf once, from where stock actually sits — same as the
+  // rack tiles. This used to count SKUs by catalog rack, so six SKUs sharing
+  // two shelves made a rack "FULL".
+  const used={};
+  SKUS.forEach(s=>getSkuLocations(s.sku).forEach(l=>{
+    const sh=parseInt(l.shelf);
+    if(l.qty>0&&sh>=1&&sh<=SHELVES_PER_RACK) (used[l.rack]=used[l.rack]||new Set()).add(sh);
+  }));
   RACK_LETTERS.forEach(r=>{
-    const occ=SKUS.filter(s=>s.rack===r&&parseInt(s.shelf)<=SHELVES_PER_RACK&&(inv[s.sku]||{qty:0}).qty>0).length;
+    const occ=used[r]?used[r].size:0;
     totalOccupied+=occ;
-    if(occ>=SHELVES_PER_RACK) alerts.push({type:'high',msg:`🔴 Rack ${r} is FULL — no space for new items`});
+    if(occ>=SHELVES_PER_RACK) alerts.push({type:'high',msg:`Rack ${r}: all ${SHELVES_PER_RACK} shelves are in use — no empty shelf left`});
   });
   const utilPct=Math.round((totalOccupied/totalShelf)*100);
-  if(utilPct>=80)alerts.push({type:'high',msg:'⚠️ Warehouse at 80%+ capacity — consider offloading or reorganizing'});
+  if(utilPct>=80)alerts.push({type:'high',msg:`${utilPct}% of shelves are in use (${totalOccupied} of ${totalShelf})`});
   const lowStock=SKUS.filter(s=>(inv[s.sku]||{qty:0}).qty<=3&&(inv[s.sku]||{qty:0}).qty>0).length;
   if(lowStock>5)alerts.push({type:'warn',msg:`⚠️ ${lowStock} SKUs at low stock — prioritize reordering`});
   const unplaced=getUnplacedSKUs();
@@ -10981,18 +10998,25 @@ async function renderInvVersionHistory(){
   if(!el)return;
   el.innerHTML='<div style="color:var(--t3);font-size:11px;padding:8px">Loading...</div>';
   const snapshots=await loadInventoryHistory();
-  if(!snapshots.length){
-    el.innerHTML='<div class="empty">No snapshots yet — snapshots are saved automatically on every inventory change</div>';
+  if(!snapshots){
+    el.innerHTML='<div class="empty" style="color:var(--dt)">Could not load the snapshots — check the connection. <button class="btn-sm" onclick="renderInvVersionHistory()">Try again</button></div>';
     return;
   }
+  if(!snapshots.length){
+    el.innerHTML=`<div class="empty">No snapshots in the last ${INV_HIST_DAYS} days — one is saved automatically on every inventory change</div>`;
+    return;
+  }
+  const capped=snapshots.length>=INV_HIST_MAX;
+  const oldest=new Date(snapshots[snapshots.length-1].created_at).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
+  const canRoll=!!getPerms().canEdit;
   el.innerHTML=`
-  <div style="font-size:10px;color:var(--t2);margin-bottom:8px">Snapshots are saved automatically every time inventory changes, and kept for the last 35 days (${snapshots.length} shown). Click Rollback to restore a previous state.</div>
+  <div style="font-size:10px;color:var(--t2);margin-bottom:8px">A snapshot is saved every time inventory changes. ${capped?`Showing the newest ${snapshots.length}, back to ${oldest}`:`Showing all ${snapshots.length} from the last ${INV_HIST_DAYS} days`}; older ones are not listed here.${canRoll?' Click Rollback to restore a previous state.':''}</div>
   <div class="tw" style="max-height:440px;overflow:auto"><table><thead><tr><th>Snapshot ID</th><th>Saved At</th><th>Details</th><th>Action</th></tr></thead><tbody>
   ${snapshots.map((s,i)=>`<tr>
     <td class="mono" style="font-size:10px">${s.id}</td>
     <td style="font-size:10px">${s.ts||new Date(s.created_at).toLocaleString('en-IN')}</td>
     <td style="font-size:10px">${s.detail||'Inventory snapshot'}</td>
-    <td>${i===0?'<span style="font-size:10px;color:var(--st)">Current</span>':`<button class="btn-sm" style="background:var(--wbg);color:var(--wt);border:1px solid var(--wt);border-radius:4px;padding:3px 8px;cursor:pointer;font-size:10px" onclick="rollbackInventory('${s.id}')"><i class="ti ti-history"></i> Rollback</button>`}</td>
+    <td>${i===0?'<span style="font-size:10px;color:var(--st)">Current</span>':!canRoll?'—':`<button class="btn-sm" style="background:var(--wbg);color:var(--wt);border:1px solid var(--wt);border-radius:4px;padding:3px 8px;cursor:pointer;font-size:10px" onclick="rollbackInventory('${s.id}')"><i class="ti ti-history"></i> Rollback</button>`}</td>
   </tr>`).join('')}
   </tbody></table></div>`;
 }
@@ -11000,14 +11024,25 @@ let reservedMap={};
 let _binEditingSku=null;
 let _binEditRows=null; // [{rack,shelf,qty}] — working copy while editing a SKU's locations
 let _priceEditingSku=null;
+// Several screens ask for this at once, so answers can arrive out of order:
+// an older answer never replaces a newer one. A failed read leaves _resOk
+// false, so the totals show "—" instead of a 0 or an old number.
+let _resSeq=0,_resDone=0,_resOk=false;
 async function loadReservedMap(){
+  const seq=++_resSeq;
   try{
     const {data,error}=await supa.rpc('get_active_reservations');
     if(error) throw error;
-    reservedMap={};
-    (data||[]).forEach(r=>{ reservedMap[r.sku]=r.reserved_qty; });
-  }catch(e){ console.warn('loadReservedMap failed:',e.message||e); }
+    if(seq<_resDone) return;
+    const m={};
+    (data||[]).forEach(r=>{ m[r.sku]=Number(r.reserved_qty)||0; });
+    reservedMap=m; _resDone=seq; _resOk=true;
+  }catch(e){
+    if(seq>=_resDone){ _resDone=seq; _resOk=false; }
+    console.warn('loadReservedMap failed:',e.message||e);
+  }
 }
+function reservedTotalText(){ return _resOk?String(Object.values(reservedMap).reduce((a,v)=>a+v,0)):'—'; }
 // Inventory quick tabs — product family from the SKU code, plus a
 // one-click "needs restock" (low + out) filter.
 const INV_GROUPS=[
@@ -12065,6 +12100,10 @@ function renderReports(){
   const rets=wh.filter(h=>h.type==='return');
   const picks=wh.filter(h=>h.type==='pick');
   const exceptions=wh.filter(h=>h.type==='exception');
+  // A 'packed' record turns into 'dispatched' once its AWB is assigned but keeps
+  // its packing time, so `disps` is "packed this week, since dispatched". The
+  // separate 'dispatch' record carries the real dispatch time.
+  const sentCount=wh.filter(h=>h.type==='dispatch').length;
   const packed=wh.filter(h=>h.type==='packed'||h.type==='dispatched');
   const low=SKUS.filter(s=>inv[s.sku]&&getSt(inv[s.sku].qty)==='low').length;
   const out=SKUS.filter(s=>!inv[s.sku]||inv[s.sku].qty<=0).length;
@@ -12088,9 +12127,9 @@ function renderReports(){
         <div style="font-size:10px;color:var(--t3)">${packed.length} packed</div>
       </div>
       <div style="background:var(--s2);border-radius:8px;padding:10px;text-align:center">
-        <div style="font-size:24px;font-weight:700;color:var(--gold)">${disps.length}</div>
-        <div style="font-size:10px;color:var(--t2)">Packed &amp; sent out</div>
-        <div style="font-size:10px;color:var(--t3)">${totalUnitsOut} units out</div>
+        <div style="font-size:24px;font-weight:700;color:var(--gold)">${sentCount}</div>
+        <div style="font-size:10px;color:var(--t2)">Dispatched</div>
+        <div style="font-size:10px;color:var(--t3)">by dispatch date</div>
       </div>
       <div style="background:var(--wbg);border-radius:8px;padding:10px;text-align:center">
         <div style="font-size:24px;font-weight:700;color:var(--wt)">${rets.length}</div>
@@ -12121,7 +12160,7 @@ function renderReports(){
     return {sku, name:s?s.sub:sku, variant:s?s.variant:'', qtyIn:inBySku[sku]||0, qtyOut:outBySku[sku]||0};
   }).sort((a,b)=>(b.qtyIn+b.qtyOut)-(a.qtyIn+a.qtyOut));
   document.getElementById('rpt-sku-movement').innerHTML=skuMoveRows.length?`
-    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${skuMoveRows.length} SKU(s) moved · ${totalUnitsIn} units in · ${totalUnitsOut} units out</div>
+    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${skuMoveRows.length} SKU(s) moved · ${totalUnitsIn} units in · ${totalUnitsOut} units out (orders packed this week and since dispatched)</div>
     <div class="tw"><table><thead><tr><th>SKU</th><th>Item</th><th>Variant</th><th>Qty In</th><th>Qty Out</th><th>Net</th></tr></thead><tbody>
     ${skuMoveRows.map(r=>{
       const net=r.qtyIn-r.qtyOut;
@@ -12145,7 +12184,7 @@ function renderReports(){
   // OUTBOUND — every column captured at dispatch, including the actual
   // SKU/qty breakdown of what shipped (previously only a unit total).
   document.getElementById('rpt-outbound').innerHTML=disps.length?`
-    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${disps.length} dispatches · ${totalUnitsOut} units out</div>
+    <div style="font-size:11px;margin-bottom:8px;color:var(--t2)">Week: <strong>${weekLabel}</strong> · ${disps.length} orders packed this week and since dispatched · ${totalUnitsOut} units</div>
     <div class="tw"><table><thead><tr><th>Dispatch ID</th><th>Order ID</th><th>AWB</th><th>Recipient</th><th>Phone</th><th>Pincode</th><th>Courier</th><th>Shipping</th><th>Items (SKU x Qty)</th><th>Box (cm)</th><th>Chargeable (kg)</th><th>Dispatched At</th></tr></thead><tbody>
     ${disps.map(d=>{
       const dims=d.boxL?`${d.boxL}×${d.boxW}×${d.boxH}`:'—';

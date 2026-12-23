@@ -291,6 +291,7 @@
         '#szd-panel th{background:#eef0f4!important;color:#1f2430!important;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.03em}'+
         '#szd-panel td{border-bottom:1px solid #e3e6ec!important}#szd-panel tr:nth-child(even) td{background:#f8f9fb!important}'+
         '#szd-panel input:not([type=checkbox]):not([type=file]),#szd-panel textarea,#szd-panel select{background:#fff!important;color:#1f2430!important;border:1px solid #b9c0cc!important;border-radius:6px;padding:6px 8px}'+
+        '#szd-awb,#szd-bw,#szd-amt,#szd-date{width:100%;box-sizing:border-box}'+ // otherwise the four boxes overlap
         '#szd-panel input::placeholder,#szd-panel textarea::placeholder{color:#6b7280!important}'+
         '#szd-panel .btn-sm{background:#1f2430!important;color:#fff!important;border:0;border-radius:6px;padding:6px 10px}'+
         '#szd-panel .btn-primary{color:#1f2430!important}'+

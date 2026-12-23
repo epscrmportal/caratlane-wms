@@ -83,11 +83,13 @@ async function rollbackInventory(snapId){
     toast('Inventory rolled back to '+data.ts,'s');
   } catch(e){ toast('Rollback failed: '+(e.message||'unknown error'),'w'); }
 }
+const INV_HIST_DAYS=35, INV_HIST_MAX=1000; // how much the history list shows; older snapshots stay in the database
 async function loadInventoryHistory(){
   try {
-    const {data}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').gte('created_at',new Date(Date.now()-35*864e5).toISOString()).order('created_at',{ascending:false}).limit(1000);
+    const {data,error}=await supa.from('inventory_snapshots').select('id,ts,detail,created_at').gte('created_at',new Date(Date.now()-INV_HIST_DAYS*864e5).toISOString()).order('created_at',{ascending:false}).limit(INV_HIST_MAX);
+    if(error) throw error;
     return data||[];
-  } catch(e){ return []; }
+  } catch(e){ console.warn('loadInventoryHistory failed:',e.message||e); return null; } // null = could not load, [] = none
 }
 async function loadHist(){
   setSyncStatus('syncing');

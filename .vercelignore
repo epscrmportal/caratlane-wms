@@ -1,0 +1,9 @@
+# Working files that must never be served on the public website
+*.csv
+*.xlsx
+*.xls
+*.pdf
+*.sql
+*.md
+*.py
+Proforma Invoice*.html
