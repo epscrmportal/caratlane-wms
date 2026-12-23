@@ -64,7 +64,7 @@
         var act=num(pk.actual_weight), vol=num(pk.vol_weight);
         var w=(act!=null||vol!=null)?Math.max(act||0,vol||0):(d.weight!=null?d.weight:null);
         var vendor=vendorOf(d.courier||pk.courier_partner,awb);
-        var city=cities[d.name]||''; if(!city){ noCity++; if(d.name) noCityNames[d.name]=1; }
+        var city=cities[d.name]||''; if(!city){ noCity++; noCityNames[d.name||('order '+h.order_id+' (no store name)')]=1; }
         var pin=d.pincode||pk.pincode||orderPin[h.order_id]||''; if(!pin){ noPin++; noPinOrders.push(h.order_id); }
         rows.push({orderNo:h.order_id, date:p.y+'-'+('0'+p.m).slice(-2)+'-'+('0'+p.d).slice(-2), awb:awb, name:d.name, dest:city,
           pcs:1, vendor:vendor, weight:w==null?null:Math.round(w*100)/100, remarks:'', pincode:pin, mode:modeOf(pk.shipping_method,d.courier||pk.courier_partner),
@@ -83,7 +83,7 @@
         if(p==null&&assume&&assume.match.test(i.sku)){ p=assume.price; assumed[i.sku]=assumed[i.sku]||{price:p,qty:0}; assumed[i.sku].qty+=q; } if(p==null){ missingPrice[i.sku]=1; p=0; } tot+=q*p; });
       if(!parts.length) noItems.push(h.order_id);
       var nm=String(h.recipient_name||'').replace(/[\s,]+$/,''), city=cities[nm]||'', pin=h.pincode||orderPin[h.order_id]||'', a=num(h.actual_weight), v=num(h.vol_weight);
-      if(!city){ noCity++; if(nm) noCityNames[nm]=1; } if(!pin){ noPin++; noPinOrders.push(h.order_id); }
+      if(!city){ noCity++; noCityNames[nm||('order '+h.order_id+' (no store name)')]=1; } if(!pin){ noPin++; noPinOrders.push(h.order_id); }
       manual.push(h.order_id);
       rows.push({orderNo:h.order_id+(again?' RECONNECT':''),date:yr+'-'+('0'+mi).slice(-2)+'-'+('0'+m[1]).slice(-2),awb:h.awb,name:nm,dest:city,pcs:1,vendor:vendorOf(h.courier_partner,h.awb).replace(/ SUF$/,''),
         weight:a==null&&v==null?null:Math.round(Math.max(a||0,v||0)*100)/100,remarks:remarkMap[h.order_id+' RECONNECT|'+h.awb]||remarkMap[h.order_id+'|'+h.awb]||(again?'RE-DISPATCH OF RTO PARCEL':''),pincode:pin,
