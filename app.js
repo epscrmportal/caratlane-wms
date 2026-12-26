@@ -5882,7 +5882,12 @@ function compressImageFile(file, maxDim, quality){
         canvas.width=w; canvas.height=h;
         const ctx=canvas.getContext('2d');
         ctx.drawImage(img,0,0,w,h);
-        try{ resolve(canvas.toDataURL('image/jpeg',quality)); }
+        try{
+          // WebP is about half the size of JPEG at the same clarity, which keeps the database from
+          // filling up. A browser that cannot write WebP returns another type, so fall back to JPEG.
+          const webp=canvas.toDataURL('image/webp',Math.max(0.4,quality-0.1));
+          resolve(webp.startsWith('data:image/webp')?webp:canvas.toDataURL('image/jpeg',quality));
+        }
         catch(err){ reject(err); }
       };
       img.onerror=()=>reject(new Error('Could not read image'));
@@ -5899,7 +5904,7 @@ async function handleDispPhotoUpload(evt){
   if(file.size > 15*1024*1024){ toast('Image is too large — please use a photo under 15MB','w'); evt.target.value=''; return; }
   const previewEl=document.getElementById('disp-pod-photo-preview');
   try{
-    const dataUrl=await compressImageFile(file, 1280, 0.72);
+    const dataUrl=await compressImageFile(file, 1000, 0.6);
     dispPodPhotoData=dataUrl;
     previewEl.innerHTML=`<div style="position:relative;display:inline-block"><img src="${dataUrl}" style="width:120px;height:90px;object-fit:cover;border-radius:6px;border:0.5px solid var(--b)"><button type="button" onclick="clearDispPhoto()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;background:#ff6b6b;border:none;border-radius:50%;color:#fff;cursor:pointer;font-size:12px;padding:0;line-height:1">×</button></div>`;
   }catch(err){
@@ -5923,7 +5928,7 @@ async function handlePmPhotoUpload(evt){
   if(file.size > 15*1024*1024){ toast('Image is too large — please use a photo under 15MB','w'); evt.target.value=''; return; }
   const previewEl=document.getElementById('pm-weight-photo-preview');
   try{
-    const dataUrl=await compressImageFile(file, 1280, 0.72);
+    const dataUrl=await compressImageFile(file, 1000, 0.6);
     pmWeightPhotoData=dataUrl;
     previewEl.innerHTML=`<div style="position:relative;display:inline-block"><img src="${dataUrl}" style="width:120px;height:90px;object-fit:cover;border-radius:6px;border:0.5px solid var(--b)"><button type="button" onclick="clearPmWeightPhoto()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;background:#ff6b6b;border:none;border-radius:50%;color:#fff;cursor:pointer;font-size:12px;padding:0;line-height:1">×</button></div>`;
   }catch(err){
@@ -5949,7 +5954,7 @@ async function handleMpPhotoUpload(evt){
   if(file.size > 15*1024*1024){ toast('Image is too large — please use a photo under 15MB','w'); evt.target.value=''; return; }
   const previewEl=document.getElementById('mp-weight-photo-preview');
   try{
-    const dataUrl=await compressImageFile(file, 1280, 0.72);
+    const dataUrl=await compressImageFile(file, 1000, 0.6);
     mpWeightPhotoData=dataUrl;
     previewEl.innerHTML=`<div style="position:relative;display:inline-block"><img src="${dataUrl}" style="width:120px;height:90px;object-fit:cover;border-radius:6px;border:0.5px solid var(--b)"><button type="button" onclick="clearMpWeightPhoto()" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;background:#ff6b6b;border:none;border-radius:50%;color:#fff;cursor:pointer;font-size:12px;padding:0;line-height:1">×</button></div>`;
   }catch(err){
@@ -5975,7 +5980,7 @@ async function handlePostDispatchPodUpload(evt, historyId){
   const rec=history.find(h=>h.id===historyId);
   if(!rec){ toast('Dispatch record not found','w'); evt.target.value=''; return; }
   try{
-    const dataUrl=await compressImageFile(file, 1280, 0.72);
+    const dataUrl=await compressImageFile(file, 1000, 0.6);
     rec.podPhoto=dataUrl;
     await saveHistRecord(rec);
     renderDispatchCompletedLog();

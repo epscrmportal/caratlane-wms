@@ -60,6 +60,15 @@
   function dj(d){ if(!d) return {}; if(typeof d==='string'){ try{ return JSON.parse(d); }catch(e){ return {}; } } return d; }
   function logEv(orderId,type,detail){ try{ if(typeof logOrderEvent==='function') return logOrderEvent(orderId,type,me(),detail); }catch(e){} }
 
+  // Photos are stored as WebP to save space; courier dispute forms want JPG, so convert on download.
+  function saveAsJpg(src,name){
+    const go=u=>{ const a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); };
+    if(!/^data:image\/webp/.test(src)) return go(src);
+    const im=new Image();
+    im.onload=()=>{ const c=document.createElement('canvas'); c.width=im.width; c.height=im.height; c.getContext('2d').drawImage(im,0,0); go(c.toDataURL('image/jpeg',0.9)); };
+    im.onerror=()=>toastMsg('Could not open that photo'); im.src=src;
+  }
+
   // ── evidence storage ────────────────────────────────────────────────
   async function fetchEvidence(orderId){
     const out={kinds:{},scale:false,loaded:true,error:null};
@@ -508,8 +517,8 @@
     P.querySelectorAll('[data-big]').forEach(im=>im.onclick=()=>{ const w=window.open(); if(w){ w.document.write('<img src="'+photos[+im.getAttribute('data-big')].photo+'" style="max-width:100%">'); } });
     $('szp-copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(summary); toastMsg('Summary copied','s'); }catch(e){ $('szp-sum').select(); document.execCommand&&document.execCommand('copy'); toastMsg('Summary selected — press Ctrl+C','s'); } };
     $('szp-copy-short').onclick=async()=>{ try{ await navigator.clipboard.writeText(shortTxt); toastMsg('Comment copied','s'); }catch(e){ $('szp-short').select(); document.execCommand&&document.execCommand('copy'); toastMsg('Comment selected — press Ctrl+C','s'); } };
-    $('szp-dl4').onclick=()=>{ const need=['tape_length','tape_breadth','tape_height','label_awb']; const pick=need.map(k=>got(k)[got(k).length-1]).filter(Boolean); if(!pick.length) return toastMsg('No evidence photos for this order'); pick.forEach((ph,i)=>setTimeout(()=>{ const a=document.createElement('a'); a.href=ph.photo; a.download=(awb||orderId)+'_'+(i+1)+'_'+ph.kind+'.jpg'; document.body.appendChild(a); a.click(); a.remove(); },i*500)); if(pick.length<4) toastMsg('Only '+pick.length+' of the 4 images exist for this order'); };
-    $('szp-dl').onclick=()=>{ if(!photos.length) return toastMsg('No photos to download'); photos.forEach((p,i)=>setTimeout(()=>{ const a=document.createElement('a'); a.href=p.photo; a.download=(awb||orderId)+'_'+p.kind+'_'+(i+1)+'.jpg'; document.body.appendChild(a); a.click(); a.remove(); },i*400)); };
+    $('szp-dl4').onclick=()=>{ const need=['tape_length','tape_breadth','tape_height','label_awb']; const pick=need.map(k=>got(k)[got(k).length-1]).filter(Boolean); if(!pick.length) return toastMsg('No evidence photos for this order'); pick.forEach((ph,i)=>setTimeout(()=>saveAsJpg(ph.photo,(awb||orderId)+'_'+(i+1)+'_'+ph.kind+'.jpg'),i*500)); if(pick.length<4) toastMsg('Only '+pick.length+' of the 4 images exist for this order'); };
+    $('szp-dl').onclick=()=>{ if(!photos.length) return toastMsg('No photos to download'); photos.forEach((p,i)=>setTimeout(()=>saveAsJpg(p.photo,(awb||orderId)+'_'+p.kind+'_'+(i+1)+'.jpg'),i*400)); };
   }
 
   // floating entry button (only for logged-in staff roles)

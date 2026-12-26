@@ -33,5 +33,12 @@
         }
       ]
     }
+  ],
+  "redirects": [
+    {
+      "source": "/preview.html",
+      "destination": "/",
+      "permanent": false
+    }
   ]
 }
