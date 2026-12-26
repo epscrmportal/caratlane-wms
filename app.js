@@ -984,6 +984,7 @@ async function loadHist(){
         toteId:r.tote_id||null
       }));
       setSyncStatus('ok');
+      return true;
     }
   } catch(e) {
     console.error('loadHist error:', JSON.stringify(e), e?.message, e?.code);
@@ -3591,7 +3592,8 @@ async function loadOrders(){
       status:r.status, notes:r.notes, createdBy:r.created_by, createdAt:r.created_at,
       assignedAt:r.assigned_at, pickedTaskId:r.picked_task_id, trackingToken:r.tracking_token||null
     }));
-  }catch(e){ console.error('loadOrders failed:',e.message||e); }
+    return true;
+  }catch(e){ console.error('loadOrders failed:',e.message||e); return false; }
 }
 async function saveOrderRow(o){
   try{
@@ -4006,6 +4008,17 @@ function renderOrdersBoard(){
   const canManage=getPerms().canManageOrders;
   const statusPill={unassigned:'p-hold',assigned:'p-info',picked:'p-out',packed:'p-low',left_warehouse:'p-info',dispatched:'p-ok',cancelled:'p-hold'};
   const statusLabel={packed:'Awaiting Dispatch',left_warehouse:'Left Warehouse',dispatched:'Dispatched'};
+  // The list scrolls inside its own box, and that box is rebuilt on every
+  // render. Without this, assigning an order (or any live update) threw the
+  // user back to the first order. Same view = same scroll position, and any
+  // picker already chosen on another row stays chosen.
+  const _viewKey=[ordqStatus,ordqPage,searchQ,prioQ,sortQ].join('|');
+  const _oldBox=el.querySelector('.tw');
+  const _keep=!!_oldBox&&el.dataset.view===_viewKey;
+  const _keepTop=_keep?_oldBox.scrollTop:0, _keepPageY=window.scrollY;
+  const _picks={};
+  if(_keep) el.querySelectorAll('select[id^="assign-sel-"]').forEach(s=>{ _picks[s.id]=s.value; });
+  el.dataset.view=_viewKey;
   el.innerHTML=`${pagerHtml}<div class="tw"><table class="ordq-table"><thead><tr><th>Order</th><th>Items</th><th>Status</th>${canManage?'<th style="text-align:right">Action</th>':''}</tr></thead><tbody>${pageOrders.map(o=>{
     let action='';
     if(canManage && o.status==='unassigned'){
@@ -4027,7 +4040,15 @@ function renderOrdersBoard(){
       <td><span class="pill ${statusPill[o.status]||'p-info'}">${esc(statusLabel[o.status]||o.status)}</span><div class="ordq-sub">${o.assignedPicker?esc(o.assignedPicker):''}${o.status==='picked'&&o.pickedTaskId?` (${esc(o.pickedTaskId)})`:''}</div></td>
       ${canManage?`<td style="text-align:right"><div class="ordq-act" style="justify-content:flex-end">${invoiceBtn}${action}</div></td>`:''}</tr>`;
   }).join('')}</tbody></table></div>${pages>1?pagerHtml:''}`;
+  if(_keep){
+    Object.keys(_picks).forEach(id=>{ const s=document.getElementById(id); if(s&&[...s.options].some(o=>o.value===_picks[id])) s.value=_picks[id]; });
+  }
   renderOrderAgingAlert();
+  if(_keep){
+    const _box=el.querySelector('.tw');
+    if(_box) _box.scrollTop=_keepTop;
+    if(window.scrollY!==_keepPageY) window.scrollTo(0,_keepPageY);
+  }
 }
 async function cancelOrder(orderId){
   const o=orders.find(x=>x.id===orderId);
@@ -4787,6 +4808,34 @@ async function confirmPackWithDetails(){
 
 
 // DISPATCH — Courier AWB assignment
+// Refresh button on the Dispatch page: re-reads orders, history and the
+// packing queue from the server and redraws this page only. Whatever is
+// typed in the courier form, the chosen order and the searches stay.
+let _dispRefreshing=false;
+async function refreshDispatchPage(){
+  if(_dispRefreshing) return;
+  _dispRefreshing=true;
+  const btn=document.getElementById('disp-refresh-btn');
+  const lbl=btn&&btn.querySelector('span');
+  if(btn) btn.disabled=true;
+  if(lbl) lbl.textContent='Refreshing…';
+  let ok=false;
+  try{
+    const r=await Promise.all([loadOrders(),loadHist()]);
+    ok=r[0]===true&&r[1]===true;
+    if(typeof window.loadOdaApprovals==='function'){ try{ await window.loadOdaApprovals(true); }catch(e){} }
+    renderDispatchPage();
+    updateNotificationBadge();
+  }catch(e){ console.error('refreshDispatchPage failed:',e); ok=false; }
+  _dispRefreshing=false;
+  if(btn) btn.disabled=false;
+  if(lbl) lbl.textContent='Refresh';
+  const at=document.getElementById('disp-refresh-at');
+  if(ok){
+    if(at) at.textContent='Updated '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'});
+    toast('Dispatch page updated','s');
+  } else toast('Could not refresh. Check the internet connection and try again.','w');
+}
 function renderDispatchPage(){
   renderPackedOrdersList();
   updateDispatchOrderSelect();
